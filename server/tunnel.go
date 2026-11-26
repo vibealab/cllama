@@ -40,12 +40,19 @@ import (
 	"cllama/client"
 )
 
-// tunnelEvent is one request pushed from parent to child over the SSE stream.
+// tunnelEvent is one request pushed from parent to child over the SSE
+// stream. Besides chat/embed request kinds it carries tunnel admin
+// commands: "hello" announces the parent-side backend id (so the child can
+// correlate POST /admin/models/report), "cache" asks for the child's local
+// availability cache, and "sync" asks the child to refresh its availability
+// recursively and report it. Those kinds reply single-shot and need no ID
+// except where a response is awaited (cache/sync use the usual id flow).
 type tunnelEvent struct {
-	ID     string          `json:"id"`
-	Kind   string          `json:"kind"` // "chat" | "embed"
-	Stream bool            `json:"stream,omitempty"`
-	Body   json.RawMessage `json:"body"`
+	ID        string          `json:"id"`
+	Kind      string          `json:"kind"` // "chat" | "embed" | "hello" | "cache" | "sync"
+	Stream    bool            `json:"stream,omitempty"`
+	Body      json.RawMessage `json:"body"`
+	BackendID string          `json:"backend_id,omitempty"` // hello: parent-side backend id
 }
 
 // tunnelCall tracks one in-flight tunneled request.
@@ -277,6 +284,58 @@ func (t *tunnelClient) Embeddings(ctx context.Context, model string, input inter
 		}
 	}
 	return embeddings, nil
+}
+
+// adminAsk pushes a tunnel admin command (kind "cache" or "sync") to the
+// child and waits (within ctx) for its single-shot JSON reply.
+func (t *tunnelClient) adminAsk(ctx context.Context, kind string) (json.RawMessage, error) {
+	call, err := t.send(kind, false, map[string]interface{}{})
+	if err != nil {
+		return nil, err
+	}
+	defer t.reg.remove(call.id)
+
+	line, err := t.wait(ctx, call)
+	if err != nil {
+		return nil, err
+	}
+	if msg := envelopeError(line); msg != "" {
+		return nil, errors.New("child cllama: " + msg)
+	}
+	return json.RawMessage(line), nil
+}
+
+// requestCache asks the child cllama for the models available on its side
+// (its own availability cache).
+func (t *tunnelClient) requestCache(ctx context.Context) ([]string, error) {
+	raw, err := t.adminAsk(ctx, "cache")
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Models []string `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("tunnel cache reply decode: %w", err)
+	}
+	return resp.Models, nil
+}
+
+// requestSync asks the child cllama to refresh its availability (through
+// its own children) and report it (via POST /admin/models/report); it
+// returns the child's fresh model list from the sync reply.
+func (t *tunnelClient) requestSync(ctx context.Context) ([]string, error) {
+	raw, err := t.adminAsk(ctx, "sync")
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Models []string `json:"models"`
+	}
+	if err := json.Unmarshal(raw, &resp); err != nil {
+		return nil, fmt.Errorf("tunnel sync reply decode: %w", err)
+	}
+	return resp.Models, nil
 }
 
 // ChatStream sends a streaming chat request through the tunnel and returns a

@@ -53,6 +53,11 @@ type ParentConn struct {
 	connected bool
 	connects  int
 	lastErr   string
+	// backendID is this connection's backend id on the parent (announced
+	// via the tunnel "hello" event); it correlates our availability
+	// reports at the parent's POST /admin/models/report. Empty between a
+	// (re)connect and the hello event, and while disconnected.
+	backendID string
 }
 
 // ParentManager owns all parent connections.
@@ -204,6 +209,64 @@ func (m *ParentManager) Get(id string) (map[string]interface{}, bool) {
 	return nil, false
 }
 
+// ReportAvailability posts this server's fresh availability cache (the
+// available mock models) to every connected parent via
+// POST /admin/models/report, which the parent compares against its stored
+// copy and propagates further up when it changed. It returns a per-parent
+// result map: connection id -> "ok" or the reason it was skipped/failed.
+func (m *ParentManager) ReportAvailability(ctx context.Context, models []string) map[string]string {
+	m.mu.Lock()
+	conns := make([]*ParentConn, 0, len(m.conns))
+	for _, pc := range m.conns {
+		conns = append(conns, pc)
+	}
+	m.mu.Unlock()
+
+	results := make(map[string]string, len(conns))
+	for _, pc := range conns {
+		results[pc.ID] = pc.reportAvailability(ctx, models)
+	}
+	return results
+}
+
+// reportAvailability posts the availability cache to one parent, correlated
+// by the backend id the parent announced over the tunnel stream.
+func (pc *ParentConn) reportAvailability(ctx context.Context, models []string) string {
+	pc.mu.Lock()
+	backendID, connected := pc.backendID, pc.connected
+	pc.mu.Unlock()
+
+	if !connected || backendID == "" {
+		return "skipped (not connected)"
+	}
+
+	body, _ := json.Marshal(map[string]interface{}{
+		"backend_id": backendID,
+		"models":     models,
+	})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
+		pc.Base+"/admin/models/report", bytes.NewReader(body))
+	if err != nil {
+		return err.Error()
+	}
+	req.Header.Set("Content-Type", "application/json")
+	if pc.Token != "" {
+		req.Header.Set("Authorization", "Bearer "+pc.Token)
+	}
+
+	resp, err := pc.http.Do(req)
+	if err != nil {
+		return err.Error()
+	}
+	defer resp.Body.Close()
+	io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+
+	if resp.StatusCode/100 != 2 {
+		return fmt.Sprintf("parent report HTTP %d", resp.StatusCode)
+	}
+	return "ok"
+}
+
 // ── Connection loop ──────────────────────────────────────────────────────────
 
 func (pc *ParentConn) run(ctx context.Context) {
@@ -270,6 +333,12 @@ func (pc *ParentConn) serveOnce(ctx context.Context) error {
 		if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &evt); err != nil {
 			continue
 		}
+		if evt.Kind == "hello" {
+			pc.mu.Lock()
+			pc.backendID = evt.BackendID
+			pc.mu.Unlock()
+			continue // no response expected
+		}
 		if evt.ID == "" {
 			continue
 		}
@@ -295,6 +364,7 @@ func (pc *ParentConn) markConnected() {
 func (pc *ParentConn) markDisconnected(err error) {
 	pc.mu.Lock()
 	pc.connected = false
+	pc.backendID = "" // belongs to the closed stream; the next one gets a hello
 	if err != nil {
 		pc.lastErr = err.Error()
 	}
@@ -305,7 +375,7 @@ func (pc *ParentConn) markDisconnected(err error) {
 	pc.srv.events.emit(topicParents)
 }
 
-// ── Serving parent requests ──────────────────────────────────────────────────
+// ── Serving parent requests ──────────────────────────────────────────────────────
 
 func (pc *ParentConn) handleEvent(ctx context.Context, evt *tunnelEvent) {
 	ctx, cancel := context.WithTimeout(ctx, parentEventTimeout)
@@ -316,6 +386,30 @@ func (pc *ParentConn) handleEvent(ctx context.Context, evt *tunnelEvent) {
 		pc.handleChatEvent(ctx, evt)
 	case "embed":
 		pc.handleEmbedEvent(ctx, evt)
+	case "cache":
+		// The parent asks for our locally available models. A failed reply
+		// (e.g. the parent gave up after its sync timeout) is logged only:
+		// the stream itself is fine, real disconnects surface in serveOnce.
+		body, _ := json.Marshal(map[string]interface{}{
+			"models": pc.srv.router.AvailableModels(),
+		})
+		if err := pc.postBody(ctx, evt.ID, body); err != nil {
+			log.Printf("[parent] posting cache reply %s failed: %v", evt.ID, err)
+		}
+	case "sync":
+		// The parent asks us to refresh availability (locally and through
+		// our own children) and report it; the report reaches the parent
+		// before this reply, so the parent's cache is current by the time
+		// its sync call returns.
+		res := pc.srv.syncAvailability(ctx, AvailabilityTimeout)
+		body, err := json.Marshal(res)
+		if err != nil {
+			pc.postError(ctx, evt.ID, "encode sync result: "+err.Error())
+			return
+		}
+		if err := pc.postBody(ctx, evt.ID, body); err != nil {
+			log.Printf("[parent] posting sync reply %s failed: %v", evt.ID, err)
+		}
 	default:
 		pc.postError(ctx, evt.ID, "unknown event kind: "+evt.Kind)
 	}

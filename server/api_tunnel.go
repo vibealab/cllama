@@ -18,6 +18,7 @@ package server
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -60,9 +61,9 @@ func (s *Server) handleTunnelStream(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid or missing token"})
 		return
 	}
-	model := r.URL.Query().Get("model")
-	if !s.router.KnownModel(model) {
-		log.Printf("[tunnel] child %s requested unknown model %q", r.RemoteAddr, model)
+	parentModel := r.URL.Query().Get("model")
+	if !s.router.KnownModel(parentModel) {
+		log.Printf("[tunnel] child %s requested unknown model %q", r.RemoteAddr, parentModel)
 		respondJSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "model is not in this server's model list",
 			"models": strings.Join(s.router.Models(), ","),
@@ -81,7 +82,7 @@ func (s *Server) handleTunnelStream(w http.ResponseWriter, r *http.Request) {
 		ID:       backendID,
 		Type:     client.BackendTunnel,
 		Endpoint: "tunnel://" + r.RemoteAddr,
-		Bindings: map[string]string{model: model},
+		Bindings: map[string]string{parentModel: parentModel},
 		client:   tc,
 	})
 	defer func() {
@@ -89,11 +90,31 @@ func (s *Server) handleTunnelStream(w http.ResponseWriter, r *http.Request) {
 		tc.kill("parent connection closed")
 	}()
 
+	// Ask the child for its local availability cache so the tunnel model's
+	// availability is judged by what the child can actually serve (the
+	// child keeps it fresh with reports afterwards). The reply arrives over
+	// the stream below, after the hello event that opens it.
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), AvailabilityTimeout)
+		defer cancel()
+		models, err := tc.requestCache(ctx)
+		if err != nil {
+			log.Printf("[tunnel] asking child cache for backend %s failed: %v", backendID, err)
+			return
+		}
+		s.router.SetChildCache(backendID, models)
+	}()
+
 	w.Header().Set("Content-Type", "text/event-stream")
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
 	fmt.Fprint(w, ": cllama tunnel connected\n\n")
+
+	// Announce this connection's backend id so the child can correlate its
+	// availability reports (POST /admin/models/report) with this backend.
+	hello, _ := json.Marshal(tunnelEvent{Kind: "hello", BackendID: backendID})
+	fmt.Fprintf(w, "data: %s\n\n", hello)
 	flusher.Flush()
 
 	ping := time.NewTicker(tunnelPingInterval)

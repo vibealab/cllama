@@ -21,7 +21,14 @@ import (
 // DELETE /admin/backends/<id>     - unregister a backend
 // POST   /admin/backends/<id>/bindings  - add another model binding to a backend
 // POST   /admin/backends/<id>/enabled   - enable/disable a backend {"enabled": bool}
-// GET    /admin/models            - list mock models with their bindings
+// GET    /admin/models            - list all mock models with their bindings
+//                                (always the full list, no availability filter)
+// POST   /admin/models/sync       - refresh the availability cache locally and
+//                                recursively through child cllamas, then report
+//                                the fresh cache to the parent cllamas
+// POST   /admin/models/report     - child cllama reports its availability cache
+//                                to this parent (compared and propagated upward
+//                                on change)
 // GET    /admin/config            - show the in-memory system settings
 // PUT    /admin/config            - update the in-memory system settings
 // GET    /admin/queue             - requests tracked in the request queue
@@ -353,7 +360,9 @@ func (s *Server) bindModel(w http.ResponseWriter, r *http.Request, id string) {
 
 // ── Admin model list ─────────────────────────────────────────────────────────
 
-// handleAdminModels lists each mock model and the backends bound to it.
+// handleAdminModels lists every mock model and the backends bound to it:
+// always the full admin view (unlike the public model lists, it never
+// filters by availability, so no ?all=1 is needed).
 func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})

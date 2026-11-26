@@ -105,6 +105,11 @@ type Router struct {
 	// sweepCh asks the retention sweeper to scan the queue immediately
 	// (buffered size 1; a pending sweep is enough).
 	sweepCh chan struct{}
+
+	// avail caches which mock models are currently available (registered
+	// enabled backends plus child cllamas' reported caches). It is refreshed
+	// on every registry change and read by the model list APIs; see cache.go.
+	avail *Cache
 }
 
 // RequestHandle is a token for one LLM request tracked in the router's
@@ -224,6 +229,7 @@ func NewRouter(cfg *config.Store, models []string, events *eventHub) *Router {
 		stopCh:  make(chan struct{}),
 		sweepCh: make(chan struct{}, 1),
 	}
+	r.avail = NewCache(models, r.backendSnapshot, r.queryChildModels, r.syncChildModels)
 	r.startRetentionSweeper()
 	return r
 }
@@ -305,6 +311,100 @@ func (r *Router) Models() []string {
 	return out
 }
 
+// ── Availability cache ──────────────────────────────────────────────
+//
+// Which mock models currently have a serving backend (registered enabled
+// backends, plus models a connected child cllama reports from its own
+// availability cache). The cache (cache.go) stores the result lazily; the
+// router refreshes it on every registry change, and the server reports
+// changes upward to its parent cllamas (see availability.go).
+
+// AvailableModels returns the models with a serving backend, in the order
+// of the server's mock model list. Child cllamas without a reported cache
+// are asked for it lazily (bounded by AvailabilityTimeout).
+func (r *Router) AvailableModels() []string { return r.avail.AvailableModels() }
+
+// RefreshAvailability recomputes the availability cache from the current
+// registry and reported child caches (no child is queried); it reports
+// whether the cached set changed and notifies the change hook when it did.
+func (r *Router) RefreshAvailability() bool { return r.avail.Refresh() }
+
+// SetChildCache stores the availability reported by a connected child
+// cllama (tunnel backend); it reports whether the backend id is known.
+func (r *Router) SetChildCache(backendID string, models []string) bool {
+	return r.avail.SetChildCache(backendID, models)
+}
+
+// SyncChildren asks every connected child cllama to refresh its own
+// availability (recursively) and report back, concurrently and bounded by
+// ctx; it returns per-child results keyed by backend id.
+func (r *Router) SyncChildren(ctx context.Context) map[string]string {
+	return r.avail.SyncChildren(ctx)
+}
+
+// SetOnAvailabilityChanged installs a hook called (in a goroutine)
+// whenever the availability cache changes; Server uses it to report the
+// fresh cache to parent cllamas.
+func (r *Router) SetOnAvailabilityChanged(fn func()) { r.avail.OnChanged(fn) }
+
+// backendSnapshot copies the registry into the availability-relevant view
+// consumed by the cache.
+func (r *Router) backendSnapshot() []Backend {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	out := make([]Backend, 0, len(r.backends))
+	for _, be := range r.backends {
+		snap := Backend{
+			ID:       be.ID,
+			Tunnel:   be.Type == client.BackendTunnel,
+			Disabled: be.Disabled,
+		}
+		if be.Bindings != nil {
+			snap.Bindings = make(map[string]string, len(be.Bindings))
+			for k, v := range be.Bindings {
+				snap.Bindings[k] = v
+			}
+		}
+		out = append(out, snap)
+	}
+	return out
+}
+
+// tunnelClientFor returns the tunnel client of a connected child cllama by
+// backend id, or nil.
+func (r *Router) tunnelClientFor(id string) *tunnelClient {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	for _, be := range r.backends {
+		if be.ID == id {
+			tc, _ := be.client.(*tunnelClient)
+			return tc
+		}
+	}
+	return nil
+}
+
+// queryChildModels asks a connected child cllama for its locally available
+// models (its own availability cache).
+func (r *Router) queryChildModels(ctx context.Context, backendID string) ([]string, error) {
+	tc := r.tunnelClientFor(backendID)
+	if tc == nil {
+		return nil, fmt.Errorf("tunnel backend %q not found", backendID)
+	}
+	return tc.requestCache(ctx)
+}
+
+// syncChildModels asks a connected child cllama to refresh its own
+// availability (recursively, reporting the result to us via
+// POST /admin/models/report) and returns its fresh model list.
+func (r *Router) syncChildModels(ctx context.Context, backendID string) ([]string, error) {
+	tc := r.tunnelClientFor(backendID)
+	if tc == nil {
+		return nil, fmt.Errorf("tunnel backend %q not found", backendID)
+	}
+	return tc.requestSync(ctx)
+}
+
 // CapabilitiesForModel returns the capabilities to advertise for a mock
 // model: the intersection of the capabilities of every backend bound to it,
 // so a feature is only promised when all round-robin peers can serve it.
@@ -360,6 +460,7 @@ func (r *Router) AddBackend(be *BackendEntry) {
 	log.Printf("[backend] registered %s type=%s endpoint=%s bindings=%s (%d backends total)",
 		be.ID, be.Type, be.Endpoint, formatBindings(be.Bindings), len(r.backends))
 	r.mu.Unlock()
+	r.avail.Refresh()
 	r.events.emit(topicBackends)
 }
 
@@ -372,6 +473,7 @@ func (r *Router) RemoveBackend(id string) bool {
 			log.Printf("[backend] unregistered %s type=%s endpoint=%s (%d backends remain)",
 				be.ID, be.Type, be.Endpoint, len(r.backends))
 			r.mu.Unlock()
+			r.avail.Refresh()
 			r.events.emit(topicBackends)
 			return true
 		}
@@ -390,6 +492,7 @@ func (r *Router) SetBackendDisabled(id string, disabled bool) bool {
 			be.Disabled = disabled
 			log.Printf("[backend] %s disabled=%t", id, disabled)
 			r.mu.Unlock()
+			r.avail.Refresh()
 			r.events.emit(topicBackends)
 			return true
 		}
@@ -409,6 +512,7 @@ func (r *Router) Bind(id, mockModel, upstreamModel string) bool {
 			be.Bindings[mockModel] = upstreamModel
 			log.Printf("[backend] %s bound model %q -> upstream %q", id, mockModel, upstreamModel)
 			r.mu.Unlock()
+			r.avail.Refresh()
 			r.events.emit(topicBackends)
 			return true
 		}

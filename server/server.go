@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"log"
 	"net/http"
+	"sync"
 	"time"
 
 	"cllama/config"
@@ -30,6 +31,10 @@ type Server struct {
 
 	// Child-side: outbound connections to parent cllama servers (-parent).
 	parents *ParentManager
+
+	// reportMu serializes availability-cache reports to parent cllamas so
+	// change bursts arrive as ordered reports (see availability.go).
+	reportMu sync.Mutex
 
 	// Reported as modified_at in the ollama /api/tags model list.
 	startedAt time.Time
@@ -61,6 +66,10 @@ func New(maxQueue int, models []string, parentURLs []string, parentAuth, apiToke
 		startedAt:  time.Now(),
 	}
 	s.parents = NewParentManager(s)
+
+	// Whenever the availability cache changes (backend registered or
+	// unregistered, child cache updated), report the fresh cache upward.
+	s.router.SetOnAvailabilityChanged(s.reportAvailability)
 
 	for _, raw := range parentURLs {
 		if _, err := s.parents.Add(raw); err != nil {

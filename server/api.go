@@ -24,7 +24,9 @@ func (s *Server) HandleFunc(mux *http.ServeMux) {
 	ollamaAPI := func() bool { return s.cfg.Get().EnableOllamaAPI }
 	openaiAPI := func() bool { return s.cfg.Get().EnableOpenAIAPI }
 
-	// Model list APIs (mock model names from -name)
+	// Model list APIs (mock model names from -name): only models with a
+	// registered backend by default (availability cache); ?all=1 lists
+	// every mock model without any availability check.
 	mux.HandleFunc("/api/tags", s.requireAPIEnabled(ollamaAPI, s.requireAPIToken(s.handleModelsOllama)))
 	mux.HandleFunc("/api/openai/v1/models", s.requireAPIEnabled(openaiAPI, s.requireAPIToken(s.handleModelsOpenAI)))
 
@@ -53,6 +55,8 @@ func (s *Server) HandleFunc(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/backends", s.handleAdminBackends)
 	mux.HandleFunc("/admin/backends/", s.handleAdminBackendDetail)
 	mux.HandleFunc("/admin/models", s.handleAdminModels)
+	mux.HandleFunc("/admin/models/sync", s.handleAdminModelsSync)
+	mux.HandleFunc("/admin/models/report", s.handleAdminModelsReport)
 	mux.HandleFunc("/admin/config", s.handleAdminConfig)
 	mux.HandleFunc("/admin/config/secret/", s.handleAdminConfigSecret)
 	mux.HandleFunc("/admin/queue", s.handleAdminQueue)
@@ -166,14 +170,16 @@ func (s *Server) handleRoot(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleModelsOpenAI lists the mock models in OpenAI's /v1/models format.
+// handleModelsOpenAI lists the models with a registered backend in OpenAI's
+// /v1/models format; ?all=1 lists every mock model without availability
+// filtering.
 func (s *Server) handleModelsOpenAI(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
 	data := make([]map[string]interface{}, 0)
-	for _, name := range s.router.Models() {
+	for _, name := range s.listableModels(r) {
 		data = append(data, map[string]interface{}{
 			"id":       name,
 			"object":   "model",
@@ -186,14 +192,16 @@ func (s *Server) handleModelsOpenAI(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleModelsOllama lists the mock models in Ollama's /api/tags format.
+// handleModelsOllama lists the models with a registered backend in Ollama's
+// /api/tags format; ?all=1 lists every mock model without availability
+// filtering.
 func (s *Server) handleModelsOllama(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 		return
 	}
 	models := make([]map[string]interface{}, 0)
-	for _, name := range s.router.Models() {
+	for _, name := range s.listableModels(r) {
 		// The ollama CLI slices digest with m.Digest[:12] when listing
 		// models, so every entry must carry a real-length digest or the
 		// CLI panics with a slice-out-of-range error. Use a pseudo digest

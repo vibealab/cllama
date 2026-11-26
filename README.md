@@ -119,9 +119,18 @@ Inspect / manage backends:
 
 ```sh
 curl http://localhost:11434/admin/backends          # list backends
-curl http://localhost:11434/admin/models            # models and their bindings
+curl http://localhost:11434/admin/models            # all models and their bindings
 curl -X DELETE http://localhost:11434/admin/backends/<id>   # unregister
+curl -X POST http://localhost:11434/admin/models/sync       # refresh the availability cache
 ```
+
+The client-facing model lists (`GET /api/tags`, `GET /api/openai/v1/models`)
+show only models that currently have a registered backend (locally or via a
+connected child cllama); append `?all=1` to list every mock model without
+the availability check. `GET /admin/models` always shows the full list. The
+availability cache updates itself on backend register/unregister (and
+refreshes recursively across chained cllama servers on
+`POST /admin/models/sync`).
 
 ### Chat vs embedding models: capabilities
 
@@ -249,6 +258,14 @@ executed on the child's local Ollama. Details:
   to several parents.
 - Manage parent connections at runtime via `GET /admin/parents` (and
   `DELETE /admin/parents/<id>` to disconnect one).
+- Model availability propagates up the chain: a child reports its own
+  availability cache to the parent (registering/unregistering a backend
+  triggers a report to the parent's `POST /admin/models/report`, and the
+  parent propagates the change further up when its own list changed).
+  `POST /admin/models/sync` forces the whole procedure manually: it
+  refreshes locally, recursively syncs connected child cllamas (each hop
+  times out after 5s by default), then reports the fresh cache to the
+  parent.
 
 ## Configuration
 
