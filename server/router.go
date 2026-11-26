@@ -284,9 +284,9 @@ func NewRouter(cfg *config.Store, models []string, events *eventHub) *Router {
 		cfg = config.NewStore(config.Default())
 	}
 	r := &Router{
-		models: models,
-		cfg:    cfg,
-		events: events,
+		models:  models,
+		cfg:     cfg,
+		events:  events,
 		queued:  make(map[string]*queuedRequest),
 		stopCh:  make(chan struct{}),
 		sweepCh: make(chan struct{}, 1),

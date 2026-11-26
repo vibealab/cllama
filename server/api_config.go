@@ -17,11 +17,16 @@ import (
 // the config package).
 //
 // GET  /admin/config             - show the current settings (tokens are
-//                                  reduced to has_* flags)
+//
+//	reduced to has_* flags)
+//
 // PUT  /admin/config             - update settings; api_token / parent_auth
-//                                  keys change the tokens (empty clears)
+//
+//	keys change the tokens (empty clears)
+//
 // GET  /admin/config/secret/<n>  - reveal one token in plain text (for the
-//                                  web UI eye toggle)
+//
+//	web UI eye toggle)
 //
 // Wire format uses whole seconds; -1 means "forever" for the retentions,
 // and gen_timeout_sec is 0 (no timeout) or a positive number of seconds.

@@ -58,12 +58,12 @@ func New(maxQueue int, models []string, parentURLs []string, parentAuth, apiToke
 	appCfg.APIToken = apiToken
 	store := config.NewStore(appCfg)
 	s := &Server{
-		cfg:        store,
-		router:     NewRouter(store, models, events),
-		events:     events,
-		uiFS:       ui.FS(),
-		calls:      newCallRegistry(),
-		startedAt:  time.Now(),
+		cfg:       store,
+		router:    NewRouter(store, models, events),
+		events:    events,
+		uiFS:      ui.FS(),
+		calls:     newCallRegistry(),
+		startedAt: time.Now(),
 	}
 	s.parents = NewParentManager(s)
 

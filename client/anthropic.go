@@ -53,8 +53,8 @@ type AnthropicBlock struct {
 	Text     string `json:"text,omitempty"`     // text
 	Thinking string `json:"thinking,omitempty"` // thinking
 
-	ID   string          `json:"id,omitempty"`  // tool_use
-	Name string          `json:"name,omitempty"` // tool_use
+	ID    string          `json:"id,omitempty"`    // tool_use
+	Name  string          `json:"name,omitempty"`  // tool_use
 	Input json.RawMessage `json:"input,omitempty"` // tool_use
 
 	ToolUseID string          `json:"tool_use_id,omitempty"` // tool_result

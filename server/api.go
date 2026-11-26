@@ -216,9 +216,9 @@ func (s *Server) handleModelsOllama(w http.ResponseWriter, r *http.Request) {
 			"size":        0,
 			"modified_at": s.startedAt.UTC().Format(time.RFC3339),
 			"details": map[string]string{
-				"family":              "cllama",
-				"parameter_size":      "0B",
-				"quantization_level":  "Q0_0",
+				"family":             "cllama",
+				"parameter_size":     "0B",
+				"quantization_level": "Q0_0",
 			},
 		})
 	}

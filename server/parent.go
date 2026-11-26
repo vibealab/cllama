@@ -28,19 +28,19 @@ import (
 )
 
 const (
-	parentEventTimeout   = 30 * time.Minute
-	parentReconnectMin   = 1 * time.Second
-	parentReconnectMax   = 15 * time.Second
-	parentStreamMaxLine  = 64 * 1024 * 1024 // request events may carry base64 images
-	parentHealthyFor     = 30 * time.Second // reconnect delay resets after this
+	parentEventTimeout  = 30 * time.Minute
+	parentReconnectMin  = 1 * time.Second
+	parentReconnectMax  = 15 * time.Second
+	parentStreamMaxLine = 64 * 1024 * 1024 // request events may carry base64 images
+	parentHealthyFor    = 30 * time.Second // reconnect delay resets after this
 )
 
 // ParentConn is one outbound connection to a parent cllama server.
 type ParentConn struct {
-	ID    string
-	Base  string // e.g. http://127.0.0.1:11435 (no credentials)
-	Token string // optional bearer token presented to the parent
-	Model string // model name on the parent server
+	ID      string
+	Base    string // e.g. http://127.0.0.1:11435 (no credentials)
+	Token   string // optional bearer token presented to the parent
+	Model   string // model name on the parent server
 	ToModel string // local model to rewrite requests to (optional)
 
 	srv  *Server
@@ -493,7 +493,6 @@ func (pc *ParentConn) rewriteModel(model *string) {
 		*model = pc.ToModel
 	}
 }
-
 
 // ── Posting results back to the parent ──────────────────────────────────────
 

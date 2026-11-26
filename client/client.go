@@ -52,16 +52,16 @@ const (
 
 // ChatMessage mirrors OpenAI's message structure (supports images and tools).
 type ChatMessage struct {
-	Role     string      `json:"role"`
-	Content  interface{} `json:"content,omitempty"` // string | []MessagePart
-	Name     string      `json:"name,omitempty"`
+	Role    string      `json:"role"`
+	Content interface{} `json:"content,omitempty"` // string | []MessagePart
+	Name    string      `json:"name,omitempty"`
 	// Reasoning traces. The ecosystems name the field differently: ollama
 	// uses "thinking", OpenAI-compatible servers use "reasoning_content".
 	// Inbound conversions populate ReasoningContent; read it via Reasoning().
-	Thinking         string        `json:"thinking,omitempty"`
-	ReasoningContent string        `json:"reasoning_content,omitempty"`
-	ToolCalls        []ToolCall    `json:"tool_calls,omitempty"`
-	ToolCallID       string        `json:"tool_call_id,omitempty"`
+	Thinking         string     `json:"thinking,omitempty"`
+	ReasoningContent string     `json:"reasoning_content,omitempty"`
+	ToolCalls        []ToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string     `json:"tool_call_id,omitempty"`
 }
 
 // Reasoning returns the message's reasoning/thinking trace, whichever wire
@@ -137,9 +137,9 @@ type ToolFunction struct {
 
 // ToolCall is a tool call in a response message.
 type ToolCall struct {
-	ID       string             `json:"id"`
-	Type     string             `json:"type"`
-	Function ToolCallFunction   `json:"function"`
+	ID       string           `json:"id"`
+	Type     string           `json:"type"`
+	Function ToolCallFunction `json:"function"`
 }
 
 // ToolCallFunction describes a function invocation inside a tool call.
