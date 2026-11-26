@@ -387,6 +387,16 @@
       const tdCaps = el("td");
       for (const c of be.capabilities || []) tdCaps.appendChild(badge(c, "muted"));
 
+      // Occupancy vs concurrency limit: at the limit, new requests for its
+      // models stay pending in the request queue until one completes.
+      const tdRate = el("td");
+      const unlimited = (be.rate_limit ?? 1) < 0;
+      const atLimit = !unlimited && (be.active ?? 0) >= be.rate_limit;
+      tdRate.appendChild(badge(
+        `${be.active ?? 0}/${unlimited ? "∞" : be.rate_limit}`,
+        atLimit ? "warn" : "muted",
+      ));
+
       const tdState = el("td");
       if (be.disabled) tdState.appendChild(badge("disabled", "bad"));
       else if (be.healthy) tdState.appendChild(badge("enabled", "ok"));
@@ -399,12 +409,33 @@
         be.disabled ? "Enable" : "Disable",
         () => setBackendEnabled(be.id, !!be.disabled),
       ));
+      tdAct.appendChild(iconButton("✏️", "Edit rate limit", () => editBackendRateLimit(be.id, be.rate_limit ?? 1)));
       tdAct.appendChild(iconButton("⏹️", "Unregister", () => unregisterBackend(be.id, be.endpoint)));
 
-      tr.append(tdId, tdType, tdEp, tdBind, tdCaps, tdState, tdAct);
+      tr.append(tdId, tdType, tdEp, tdBind, tdCaps, tdRate, tdState, tdAct);
       tbody.appendChild(tr);
     }
     $("#backend-empty").classList.toggle("hidden", backends.length > 0);
+  }
+
+  async function editBackendRateLimit(id, current) {
+    const raw = window.prompt(
+      `Concurrency limit for ${id} (requests that may occupy it at once; -1 = unlimited):`,
+      String(current),
+    );
+    if (raw === null) return;
+    const limit = Number.parseInt(String(raw).trim(), 10);
+    if (!Number.isFinite(limit) || limit < -1) {
+      UI.toast("rate limit must be -1 (unlimited), 0 (default 1) or a positive number", "bad");
+      return;
+    }
+    try {
+      await API.setBackendRateLimit(id, limit);
+      UI.toast(`backend ${id} rate limit set to ${limit < 0 ? "unlimited" : (limit === 0 ? 1 : limit)}`);
+    } catch (err) {
+      UI.toast("rate limit update failed: " + err.message, "bad");
+    }
+    refreshBackendsAndModels();
   }
 
   async function setBackendEnabled(id, enabled) {
@@ -475,6 +506,12 @@
     capsIn.name = "capabilities";
     capsIn.placeholder = "completion,vision,tools,thinking";
 
+    const rateIn = el("input");
+    rateIn.name = "rate_limit";
+    rateIn.type = "number";
+    rateIn.min = "-1";
+    rateIn.placeholder = "1";
+
     const error = el("div", "form-error hidden");
 
     const form = el("form", "form-col");
@@ -485,6 +522,7 @@
       field("Model", modelSel),
       field("Upstream model", upstreamIn, "defaults to model"),
       field("Capabilities", capsIn, "empty = default"),
+      field("Rate limit", rateIn, "empty = 1, -1 = unlimited"),
       error,
     );
 
@@ -509,6 +547,16 @@
       };
       const caps = String(fd.get("capabilities") || "").split(",").map((c) => c.trim()).filter(Boolean);
       if (caps.length) body.capabilities = caps;
+      const rateRaw = String(fd.get("rate_limit") || "").trim();
+      if (rateRaw !== "") {
+        const limit = Number.parseInt(rateRaw, 10);
+        if (!Number.isFinite(limit) || limit < -1) {
+          error.textContent = "rate limit must be -1 (unlimited), 0 (default 1) or a positive number";
+          error.classList.remove("hidden");
+          return;
+        }
+        body.rate_limit = limit;
+      }
 
       error.classList.add("hidden");
       try {

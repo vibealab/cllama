@@ -36,6 +36,7 @@ window.API = (() => {
     // Backends
     registerBackend:   (backend) => sendJSON("POST", "/admin/backends", backend),
     setBackendEnabled: (id, enabled) => sendJSON("POST", `/admin/backends/${enc(id)}/enabled`, { enabled }),
+    setBackendRateLimit: (id, rateLimit) => sendJSON("POST", `/admin/backends/${enc(id)}/ratelimit`, { rate_limit: rateLimit }),
     unregisterBackend: (id) => sendJSON("DELETE", `/admin/backends/${enc(id)}`),
 
     // Parent connections (child side)

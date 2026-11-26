@@ -21,6 +21,7 @@ import (
 // DELETE /admin/backends/<id>     - unregister a backend
 // POST   /admin/backends/<id>/bindings  - add another model binding to a backend
 // POST   /admin/backends/<id>/enabled   - enable/disable a backend {"enabled": bool}
+// POST   /admin/backends/<id>/ratelimit - set the backend's concurrency limit {"rate_limit": N}
 // GET    /admin/models            - list all mock models with their bindings
 //                                (always the full list, no availability filter)
 // POST   /admin/models/sync       - refresh the availability cache locally and
@@ -51,6 +52,11 @@ type registerRequest struct {
 	// e.g. ["completion", "vision", "tools", "thinking", "embedding"].
 	// Empty means server.DefaultCapabilities.
 	Capabilities []string `json:"capabilities"`
+
+	// RateLimit caps how many requests may occupy this backend at once;
+	// concurrent requests beyond it stay pending in the request queue.
+	// 0/omitted means server.DefaultRateLimit (1); -1 means unlimited.
+	RateLimit int `json:"rate_limit"`
 }
 
 // handleAdminBackends serves GET/POST /admin/backends.
@@ -86,6 +92,8 @@ func (s *Server) handleAdminBackendDetail(w http.ResponseWriter, r *http.Request
 		s.bindModel(w, r, id)
 	case sub == "enabled" && r.Method == http.MethodPost:
 		s.setBackendEnabled(w, r, id)
+	case sub == "ratelimit" && r.Method == http.MethodPost:
+		s.setBackendRateLimit(w, r, id)
 	default:
 		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
 	}
@@ -102,6 +110,34 @@ func (s *Server) setBackendEnabled(w http.ResponseWriter, r *http.Request, id st
 		return
 	}
 	if !s.router.SetBackendDisabled(id, !body.Enabled) {
+		respondJSON(w, http.StatusNotFound, map[string]string{"error": "backend not found"})
+		return
+	}
+	for _, be := range s.router.Backends() {
+		if be.ID == id {
+			respondJSON(w, http.StatusOK, backendView(be))
+			return
+		}
+	}
+}
+
+// setBackendRateLimit updates a backend's concurrency limit without
+// unregistering it (0 default 1, -1 unlimited).
+func (s *Server) setBackendRateLimit(w http.ResponseWriter, r *http.Request, id string) {
+	var body struct {
+		RateLimit *int `json:"rate_limit"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.RateLimit == nil {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: rate_limit is required"})
+		return
+	}
+	if *body.RateLimit < -1 {
+		respondJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "rate_limit must be -1 (unlimited), 0 (default 1) or a positive number",
+		})
+		return
+	}
+	if !s.router.SetBackendRateLimit(id, *body.RateLimit) {
 		respondJSON(w, http.StatusNotFound, map[string]string{"error": "backend not found"})
 		return
 	}
@@ -290,6 +326,13 @@ func (s *Server) registerBackend(w http.ResponseWriter, r *http.Request) {
 		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "model is required"})
 		return
 	}
+	if body.RateLimit < -1 {
+		log.Printf("[admin] register rejected: invalid rate_limit %d", body.RateLimit)
+		respondJSON(w, http.StatusBadRequest, map[string]string{
+			"error": "rate_limit must be -1 (unlimited), 0 (default 1) or a positive number",
+		})
+		return
+	}
 	if !s.router.KnownModel(body.Model) {
 		log.Printf("[admin] register rejected: model %q not in this server's model list %v", body.Model, s.router.Models())
 		respondJSON(w, http.StatusBadRequest, map[string]string{
@@ -311,6 +354,7 @@ func (s *Server) registerBackend(w http.ResponseWriter, r *http.Request) {
 		Token:        body.Token,
 		Bindings:     map[string]string{body.Model: upstream},
 		Capabilities: body.Capabilities,
+		RateLimit:    body.RateLimit,
 		client:       s.buildClient(client.BackendType(body.Type), body.Endpoint, body.Token),
 	}
 	if len(entry.Capabilities) == 0 {
@@ -413,6 +457,10 @@ func backendView(be *BackendEntry) map[string]interface{} {
 		"capabilities": be.Capabilities,
 		"healthy":      be.Healthy(),
 		"disabled":     be.Disabled,
+		// Rate limit configuration and live occupancy: requests hold a
+		// slot until the backend call ends; new requests queue beyond it.
+		"rate_limit": be.rateLimit(),
+		"active":     be.Active(),
 	}
 }
 

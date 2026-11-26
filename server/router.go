@@ -53,7 +53,19 @@ type BackendEntry struct {
 	// "thinking"); empty means DefaultCapabilities.
 	Capabilities []string
 
+	// RateLimit caps how many requests may occupy this backend at once.
+	// A request holds a slot from the moment the selector assigns the
+	// backend to it until the backend call ends (Done/Fail) or the request
+	// leaves the queue. 0 uses DefaultRateLimit (1); -1 means unlimited.
+	// Requests arriving while every bound backend is at its limit stay
+	// "pending" in the request queue until a slot frees.
+	RateLimit int
+
 	client client.Client
+
+	// active counts the requests currently occupying this backend; it is
+	// read and written only through the atomic helpers below.
+	active int64
 }
 
 // DefaultCapabilities is advertised for a model whose backends do not
@@ -61,8 +73,50 @@ type BackendEntry struct {
 // the model as an embedding-only model and refuse interactive chat.
 var DefaultCapabilities = []string{"completion", "vision", "tools", "thinking"}
 
+// DefaultRateLimit is the concurrency limit of a backend that does not
+// configure one: one request occupies the backend until it completes while
+// newer requests wait pending in the request queue.
+const DefaultRateLimit = 1
+
 // Healthy reports whether the backend can serve at least one mock model.
 func (e *BackendEntry) Healthy() bool { return len(e.Bindings) > 0 }
+
+// rateLimit returns the effective concurrency limit (DefaultRateLimit when
+// unset; a negative value means unlimited).
+func (e *BackendEntry) rateLimit() int {
+	if e.RateLimit == 0 {
+		return DefaultRateLimit
+	}
+	return e.RateLimit
+}
+
+// Active reports how many requests currently occupy this backend.
+func (e *BackendEntry) Active() int { return int(atomic.LoadInt64(&e.active)) }
+
+// reserveSlot takes one rate-limit slot, reporting false when the backend
+// already occupies its full limit. On success the slot must be given back
+// with unreserve unless a queued request takes ownership of it (it does in
+// takeIfOpen).
+func (e *BackendEntry) reserveSlot() bool {
+	limit := e.rateLimit()
+	if limit < 0 { // unlimited
+		atomic.AddInt64(&e.active, 1)
+		return true
+	}
+	for {
+		cur := atomic.LoadInt64(&e.active)
+		if cur >= int64(limit) {
+			return false
+		}
+		if atomic.CompareAndSwapInt64(&e.active, cur, cur+1) {
+			return true
+		}
+	}
+}
+
+// unreserve gives back a slot taken by reserveSlot; safe to call once per
+// reservation.
+func (e *BackendEntry) unreserve() { atomic.AddInt64(&e.active, -1) }
 
 // UpstreamModel returns the actual model name bound to a mock model.
 func (e *BackendEntry) UpstreamModel(mockModel string) (string, bool) {
@@ -196,6 +250,14 @@ type queuedRequest struct {
 	// manualAnswer holds the delivered answer once Acquire has returned
 	// ErrManualResolved; read by the handler via RequestHandle.ManualAnswer.
 	manualAnswer string
+
+	// be and slotHeld track the rate-limit slot this request occupies on
+	// its assigned backend. Both are guarded by queueMu: set by
+	// takeIfOpen (which takes ownership of the reservation made by
+	// reserveBackendForModel) and freed exactly once via Router.freeSlot
+	// when the request reaches a terminal state or leaves the queue.
+	be       *BackendEntry
+	slotHeld bool
 }
 
 // terminalRetention returns how long a request in the given terminal state
@@ -539,10 +601,34 @@ func (r *Router) Backends() []*BackendEntry {
 	return out
 }
 
-// NextBackendForModel picks the next backend bound to the given mock model
-// using round-robin. It returns the backend and the actual upstream model
-// name the request should be rewritten to.
-func (r *Router) NextBackendForModel(mockModel string) (*BackendEntry, string, bool) {
+// SetBackendRateLimit updates the concurrency limit of an existing backend
+// at runtime (0 default 1, -1 unlimited); it reports whether the backend
+// was found. Requests already in flight keep their slots regardless.
+func (r *Router) SetBackendRateLimit(id string, limit int) bool {
+	r.mu.Lock()
+	for _, be := range r.backends {
+		if be.ID == id {
+			be.RateLimit = limit
+			log.Printf("[backend] %s rate limit set to %d", id, limit)
+			r.mu.Unlock()
+			r.events.emit(topicBackends)
+			return true
+		}
+	}
+	r.mu.Unlock()
+	return false
+}
+
+// reserveBackendForModel picks the next backend bound to the given mock
+// model using round-robin, skipping backends that already occupy their full
+// rate limit (see BackendEntry.RateLimit), and atomically reserves one
+// concurrency slot on the chosen backend so concurrent acquires cannot
+// overbook it. The caller must either hand the slot to a queued request
+// (takeIfOpen) or give it back with unreserve. It returns the backend and
+// the actual upstream model name the request should be rewritten to; ok is
+// false when no bound backend has a free slot (none registered, all
+// disabled, or all at their rate limit).
+func (r *Router) reserveBackendForModel(mockModel string) (*BackendEntry, string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
 
@@ -563,10 +649,17 @@ func (r *Router) NextBackendForModel(mockModel string) (*BackendEntry, string, b
 		return nil, "", false
 	}
 
-	idx := int(r.rr.Add(1)) % len(matches)
-	selected := matches[idx]
-	selected.be.LastUsed = time.Now().UnixNano()
-	return selected.be, selected.upstream, true
+	// Rotate the start index as before, but walk all matches so a busy
+	// backend does not block round-robin from reaching the next one.
+	start := int(r.rr.Add(1)) % len(matches)
+	for i := range matches {
+		selected := matches[(start+i)%len(matches)]
+		if selected.be.reserveSlot() {
+			selected.be.LastUsed = time.Now().UnixNano()
+			return selected.be, selected.upstream, true
+		}
+	}
+	return nil, "", false
 }
 
 // Acquire returns a backend for the given mock model and enqueues the
@@ -575,10 +668,13 @@ func (r *Router) NextBackendForModel(mockModel string) (*BackendEntry, string, b
 // backend is picked it becomes "takeaway" and the returned handle is handed
 // to the caller, which marks it "processing" and finally Done or Fail — both
 // terminal states linger in the queue for their configured retention (see
-// config.Config) for review before being purged or removed by hand. When no
-// backend is available the call waits (holding a queue slot, up to the
-// configured MaxQueue) until one is registered, the context is cancelled, or
-// the queue is full. On any other error the handle is nil and nothing
+// config.Config) for review before being purged or removed by hand. A bound
+// backend is only eligible while it occupies fewer requests than its
+// RateLimit (default 1); the chosen backend's slot is reserved immediately
+// and freed when the request completes or leaves the queue. When no backend
+// is available — none registered, all disabled, or all at their rate limit —
+// the call waits (holding a queue slot, up to the configured MaxQueue) until
+// one frees, the context is cancelled, or the queue is full. On any other error the handle is nil and nothing
 // remains queued. The sole exception is ErrManualResolved: the admin
 // answered the request by hand while it waited, the handle is non-nil and
 // carries the answer (ManualAnswer) to return to the client.
@@ -615,8 +711,11 @@ func (r *Router) Acquire(ctx context.Context, mockModel string, payload *client.
 	r.events.emit(topicQueue)
 	h := &RequestHandle{router: r, entry: entry, ctx: callCtx}
 
-	if be, up, ok := r.NextBackendForModel(mockModel); ok && r.takeIfOpen(entry, be) {
-		return be, up, h, nil
+	if be, up, ok := r.reserveBackendForModel(mockModel); ok {
+		if r.takeIfOpen(entry, be) {
+			return be, up, h, nil
+		}
+		be.unreserve() // pinned for manual handling before the slot was claimed
 	}
 	// Take a queue wait slot or reject immediately when queueing is
 	// disabled or the queue is full; the capacity is read from the live
@@ -627,9 +726,9 @@ func (r *Router) Acquire(ctx context.Context, mockModel string, payload *client.
 		r.queueMu.Unlock()
 		r.release(entry)
 		if capacity <= 0 {
-			log.Printf("[route] model %q: no backend available and queueing disabled", mockModel)
+			log.Printf("[route] model %q: no free backend (none available or all at rate limit) and queueing disabled", mockModel)
 		} else {
-			log.Printf("[route] model %q: no backend available and request queue is full", mockModel)
+			log.Printf("[route] model %q: no free backend (none available or all at rate limit) and request queue is full", mockModel)
 		}
 		return nil, "", nil, ErrQueueFull
 	}
@@ -641,7 +740,7 @@ func (r *Router) Acquire(ctx context.Context, mockModel string, payload *client.
 		r.queueMu.Unlock()
 	}()
 
-	log.Printf("[route] model %q: no backend available, request %s queued", mockModel, entry.ID)
+	log.Printf("[route] model %q: no free backend (none available or all at rate limit), request %s queued", mockModel, entry.ID)
 
 	ticker := time.NewTicker(250 * time.Millisecond)
 	defer ticker.Stop()
@@ -659,8 +758,11 @@ func (r *Router) Acquire(ctx context.Context, mockModel string, payload *client.
 			if r.isManual(entry) {
 				continue // pinned for manual handling: the selector must not route it
 			}
-			if be, up, ok := r.NextBackendForModel(mockModel); ok && r.takeIfOpen(entry, be) {
-				return be, up, h, nil
+			if be, up, ok := r.reserveBackendForModel(mockModel); ok {
+				if r.takeIfOpen(entry, be) {
+					return be, up, h, nil
+				}
+				be.unreserve() // pinned for manual handling before the slot was claimed
 			}
 		}
 	}
@@ -678,9 +780,32 @@ func (r *Router) takeIfOpen(entry *queuedRequest, be *BackendEntry) bool {
 		}
 		q.State = StateTakeaway
 		q.AssignedTo = be.ID
+		// The request takes ownership of the rate-limit slot reserved by
+		// reserveBackendForModel; freeSlot releases it exactly once.
+		q.be = be
+		q.slotHeld = true
 		taken = true
 	})
 	return taken
+}
+
+// freeSlot releases the rate-limit slot the request holds on its assigned
+// backend, if any. It is exact-once (subsequent calls are no-ops) and safe
+// to call after the request finished or was already removed.
+func (r *Router) freeSlot(entry *queuedRequest) {
+	r.queueMu.Lock()
+	held := entry.slotHeld
+	if held {
+		entry.slotHeld = false
+	}
+	be := entry.be
+	r.queueMu.Unlock()
+	if held {
+		be.unreserve()
+		// Occupancy changed (a waiter may now claim the slot on its next
+		// retry tick); refresh the UI's backend view.
+		r.events.emit(topicBackends)
+	}
 }
 
 // isManual reports whether a still-queued request is pinned for manual
@@ -833,6 +958,9 @@ func (r *Router) transition(entry *queuedRequest, mutate func(*queuedRequest)) {
 // still in flight this also cancels its call context, aborting any queue
 // wait or upstream generation still running for it.
 func (r *Router) release(entry *queuedRequest) {
+	// Free the backend slot first so a waiting request can claim it even
+	// while the entry still lingers out of view.
+	r.freeSlot(entry)
 	r.queueMu.Lock()
 	_, live := r.queued[entry.ID]
 	delete(r.queued, entry.ID)
@@ -878,6 +1006,9 @@ func (h *RequestHandle) Done() {
 	if h == nil {
 		return
 	}
+	// The backend call ended: free its rate-limit slot even if the entry
+	// lingers in the queue for review.
+	h.router.freeSlot(h.entry)
 	if h.router.cfg.Get().DoneRetention == 0 {
 		h.router.release(h.entry)
 		return
@@ -898,6 +1029,9 @@ func (h *RequestHandle) Fail(cause error) {
 	if h == nil {
 		return
 	}
+	// The backend call ended: free its rate-limit slot even if the entry
+	// lingers in the queue for review.
+	h.router.freeSlot(h.entry)
 	if h.router.cfg.Get().FailedRetention == 0 {
 		h.router.release(h.entry)
 		return
@@ -926,6 +1060,7 @@ func (r *Router) RemoveQueued(id string) bool {
 	delete(r.queued, id)
 	r.queueMu.Unlock()
 	if ok {
+		r.freeSlot(q)
 		q.cancelNow()
 		r.events.emit(topicQueue)
 	}
