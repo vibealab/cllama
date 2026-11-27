@@ -2,7 +2,6 @@ package server
 
 import (
 	"crypto/sha256"
-	"crypto/subtle"
 	"encoding/hex"
 	"encoding/json"
 	"log"
@@ -59,6 +58,8 @@ func (s *Server) HandleFunc(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/models/report", s.handleAdminModelsReport)
 	mux.HandleFunc("/admin/config", s.handleAdminConfig)
 	mux.HandleFunc("/admin/config/secret/", s.handleAdminConfigSecret)
+	mux.HandleFunc("/admin/tmptoken", s.handleAdminTmpToken)
+	mux.HandleFunc("/admin/tmptoken/", s.handleAdminTmpTokenDetail)
 	mux.HandleFunc("/admin/queue", s.handleAdminQueue)
 	mux.HandleFunc("/admin/queue/", s.handleAdminQueueDetail)
 	mux.HandleFunc("/admin/events", s.handleAdminEvents)
@@ -91,17 +92,12 @@ func (s *Server) requireAPIEnabled(enabled func() bool, next http.HandlerFunc) h
 }
 
 // requireAPIToken guards LLM API endpoints with the configured API token
-// (config.APIToken, seeded from -token; empty means unauthenticated).
+// (config.APIToken, seeded from -token; empty means unauthenticated) or,
+// for source IPs matching the -tmptoken IP rules, with a live temporary
+// token (see auth_token.go).
 func (s *Server) requireAPIToken(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		want := s.cfg.Get().APIToken
-		if want == "" {
-			next(w, r)
-			return
-		}
-
-		token := bearerToken(r)
-		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
+		if s.apiTokenAllowed(r, bearerToken(r)) {
 			next(w, r)
 			return
 		}
@@ -137,17 +133,11 @@ func bearerToken(r *http.Request) string {
 // ANTHROPIC_AUTH_TOKEN is used) instead of the OpenAI-style header.
 func (s *Server) requireAPITokenAnthropic(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		want := s.cfg.Get().APIToken
-		if want == "" {
-			next(w, r)
-			return
-		}
-
 		token := bearerToken(r)
 		if token == "" {
 			token = r.Header.Get("x-api-key")
 		}
-		if token != "" && subtle.ConstantTimeCompare([]byte(token), []byte(want)) == 1 {
+		if s.apiTokenAllowed(r, token) {
 			next(w, r)
 			return
 		}

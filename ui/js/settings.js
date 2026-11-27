@@ -83,6 +83,23 @@ window.Settings = (() => {
       placeholder: "new token (empty disables tunnel auth)",
       desc: "Token child cllama servers must present to tunnel into this server (seeds from -parentauth). Empty disables tunnel auth.",
     },
+    {
+      kind: "text",
+      key: "tmptoken_rules",
+      label: "Tmp token IP rules",
+      placeholder: "e.g. 10.111.123.0/24;192.168.1.100 (empty disables)",
+      desc: 'Source-IP rules (";"-separated IPs/CIDRs, "-" prefix = exclude rule, most specific rule wins) whose clients must present a temporary token below instead of the API token. Exclude matches fall back to the API token; with only exclude rules, every non-matching IP also needs a temporary token. Reads X-Forwarded-For first, then the socket IP. Seeds from -tmptoken; empty disables.',
+      fmt: (v) => {
+        const rules = String(v || "").split(";").map((s) => s.trim()).filter(Boolean);
+        if (!rules.length) return badge("tmp-token auth off", "muted");
+        const frag = document.createDocumentFragment();
+        for (const r of rules) {
+          frag.appendChild(badge(r, r.startsWith("-") ? "warn" : "ok"));
+          frag.appendChild(document.createTextNode(" "));
+        }
+        return frag;
+      },
+    },
   ];
 
   // Icon action button (emoji glyph, meaning in the tooltip).
@@ -267,6 +284,127 @@ window.Settings = (() => {
     return root;
   }
 
+  // ── temporary tokens card ──────────────────────────────────────────
+  // Short-lived bearer tokens for IPs matching the tmptoken rules above
+  // (GET/POST/DELETE /admin/tmptoken). Rows show id, token (copyable),
+  // expiry countdown, and a revoke button.
+  function fmtExpiry(t) {
+    const expires = new Date(t.expires_at);
+    const left = Math.max(0, Math.floor((expires.getTime() - Date.now()) / 1000));
+    const h = Math.floor(left / 3600);
+    const m = Math.floor((left % 3600) / 60);
+    const s = left % 60;
+    const leftTxt = (h ? h + "h " : "") + (h || m ? m + "m " : "") + s + "s";
+    return badge(leftTxt + " left", left < 300 ? "warn" : "ok");
+  }
+
+  async function refreshTmpTokens() {
+    const tbody = document.querySelector("#tmptoken-rows");
+    const empty = document.querySelector("#tmptoken-empty");
+    if (!tbody) return;
+    let data;
+    try {
+      data = await API.tmpTokens();
+    } catch (err) {
+      console.warn("tmp tokens refresh failed:", err);
+      return;
+    }
+    const tokens = data.tokens || [];
+    tbody.replaceChildren();
+    for (const t of tokens) {
+      const tr = el("tr");
+      const tdId = el("td", "mono");
+      tdId.textContent = t.id;
+      const tdTok = el("td", "mono");
+      tdTok.textContent = t.token;
+      tdTok.title = "present as: Authorization: Bearer " + t.token;
+      const tdExp = el("td");
+      const expBadge = fmtExpiry(t);
+      expBadge.title = "expires " + expiresText(t.expires_at);
+      tdExp.appendChild(expBadge);
+      const tdAct = el("td", "actions-cell");
+      tdAct.appendChild(iconButton("📋", "Copy token", async () => {
+        try {
+          await navigator.clipboard.writeText(t.token);
+          UI.toast("token copied");
+        } catch (_) {
+          UI.toast("copy failed — select the token manually", "bad");
+        }
+      }));
+      tdAct.appendChild(iconButton("🗑️", "Revoke this token", () => revokeTmpToken(t)));
+      tr.append(tdId, tdTok, tdExp, tdAct);
+      tbody.appendChild(tr);
+    }
+    empty?.classList.toggle("hidden", tokens.length > 0);
+  }
+
+  function expiresText(iso) {
+    const d = new Date(iso);
+    return Number.isNaN(d.getTime()) ? iso : d.toLocaleString();
+  }
+
+  async function revokeTmpToken(t) {
+    const ok = await UI.confirm({
+      title: "Revoke temporary token",
+      message: "Revoke " + t.id + "? Clients presenting it are rejected immediately.",
+      okLabel: "Revoke",
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await API.deleteTmpToken(t.id);
+      UI.toast("token " + t.id + " revoked");
+    } catch (err) {
+      UI.toast("revoke failed: " + err.message, "bad");
+    }
+    refreshTmpTokens();
+  }
+
+  function openTmpTokenDialog() {
+    const ttlIn = el("input");
+    ttlIn.type = "number";
+    ttlIn.min = "1";
+    ttlIn.step = "1";
+    ttlIn.value = "3600";
+
+    const error = el("div", "form-error hidden");
+    const label = el("label");
+    label.appendChild(document.createTextNode("Lifetime (seconds) "));
+    label.appendChild(el("span", "opt", "1800 = 30 min, 3600 = 1 h (default)"));
+    label.appendChild(ttlIn);
+
+    const form = el("form", "form-col");
+    form.append(label, error);
+
+    const dlg = UI.modal({
+      title: "Create temporary token",
+      content: form,
+      actions: [
+        { label: "Cancel", onClick: (close) => close() },
+        { label: "Create", className: "primary", onClick: () => form.requestSubmit() },
+      ],
+    });
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const ttl = Number.parseInt(ttlIn.value, 10);
+      if (!Number.isInteger(ttl) || ttl <= 0) {
+        error.textContent = "enter a positive number of seconds";
+        error.classList.remove("hidden");
+        return;
+      }
+      try {
+        const t = await API.createTmpToken(ttl);
+        UI.toast("temporary token created: " + t.token);
+        dlg.close();
+        refreshTmpTokens();
+      } catch (err) {
+        error.textContent = err.message;
+        error.classList.remove("hidden");
+      }
+    });
+  }
+
   async function refresh() {
     let cfg;
     try {
@@ -283,9 +421,11 @@ window.Settings = (() => {
       ...API_TOGGLES.map((def) => renderToggle(cfg, def)),
       ...SETTINGS.map((def) => renderSetting(cfg, def)),
     );
+    refreshTmpTokens();
   }
 
   document.querySelector("#settings-refresh-btn")?.addEventListener("click", refresh);
+  document.querySelector("#tmptoken-create-btn")?.addEventListener("click", openTmpTokenDialog);
 
   return { refresh };
 })();

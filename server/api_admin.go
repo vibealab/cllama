@@ -32,6 +32,9 @@ import (
 //                                on change)
 // GET    /admin/config            - show the in-memory system settings
 // PUT    /admin/config            - update the in-memory system settings
+// GET    /admin/tmptoken          - list live temporary tokens (-tmptoken)
+// POST   /admin/tmptoken          - create a temporary token {"ttl_sec": N}
+// DELETE /admin/tmptoken/<id>     - revoke a temporary token
 // GET    /admin/queue             - requests tracked in the request queue
 // DELETE /admin/queue/<id>        - remove a request from the queue
 // POST   /admin/queue/<id>/takeover - pin a pending request for manual handling

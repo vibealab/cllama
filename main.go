@@ -33,6 +33,7 @@ func main() {
 	flag.Var(&parents, "parent", "parent cllama server: http://[token@]host:port/<parent-model> (repeatable; ?to=<local-model> to remap)")
 	parentAuth := flag.String("parentauth", "", "token child cllama servers must present to connect as tunnel backends")
 	apiToken := flag.String("token", "", "bearer token required on LLM API and model-list requests")
+	tmptokenRules := flag.String("tmptoken", "", `source-IP rules whose clients must present a temporary token instead of -token: ";"-separated IPs/CIDRs, "-" prefix = exclude rule; e.g. "10.111.123.0/24;192.168.1.100" or "-192.168.1.1/24;-127.0.0.1"`)
 	genTimeoutSec := flag.Int("gen-timeout", 0, "seconds before aborting an upstream generation request (0 = no timeout)")
 	debugUI := flag.String("debug-ui", "", "serve the web UI from this directory instead of the embedded assets (development; point at the ui/ source folder)")
 	flag.Parse()
@@ -44,7 +45,7 @@ func main() {
 		}
 	}
 
-	srv, err := server.New(*maxQueue, models, parents, *parentAuth, *apiToken, time.Duration(*genTimeoutSec)*time.Second)
+	srv, err := server.New(*maxQueue, models, parents, *parentAuth, *apiToken, *tmptokenRules, time.Duration(*genTimeoutSec)*time.Second)
 	if err != nil {
 		log.Fatalf("failed to create server: %v", err)
 	}
@@ -86,6 +87,9 @@ func main() {
 		}
 		if *apiToken != "" {
 			fmt.Println("API token required on /api and /v1 endpoints")
+		}
+		if *tmptokenRules != "" {
+			fmt.Printf("tmp-token IP rules: %s (manage tokens at /admin/tmptoken)\n", *tmptokenRules)
 		}
 		if *genTimeoutSec > 0 {
 			fmt.Printf("upstream generation timeout: %ds\n", *genTimeoutSec)

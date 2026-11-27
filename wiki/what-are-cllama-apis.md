@@ -73,6 +73,8 @@ Claude Code works against non-Anthropic upstreams too.
 | `GET /admin/models` | mock models with their backend bindings |
 | `GET/PUT /admin/config` | show / update the in-memory system settings (queue depth, done/fail retention, generation timeout, API token, parent auth) |
 | `GET /admin/config/secret/<name>` | reveal one token (`api_token` / `parent_auth`) in plain text — used by the web UI eye toggle |
+| `GET/POST /admin/tmptoken` | list / create temporary tokens; POST body optional `{"ttl_sec": N}` (default 3600) |
+| `DELETE /admin/tmptoken/<id>` | revoke a temporary token before its expiry |
 | `GET/DELETE /admin/parents` | inspect / disconnect tunnel parent connections |
 | `GET /admin/queue` | requests tracked in the lifecycle queue (pending / takeaway / processing / done / fail) |
 | `DELETE /admin/queue/<id>` | remove a queued request by hand (e.g. a retained done or failed one) |
@@ -97,6 +99,20 @@ managed: `GET /admin/config` reduces them to `has_api_token` /
 and `GET /admin/config/secret/<name>` reveals the plain text. Tokens are
 stored in plain memory — anyone who can reach `/admin` can read and change
 them, so keep it off untrusted networks.
+
+`tmptoken_rules` (seeded from `-tmptoken`) holds the source-IP rules that
+switch matching clients from the API token to temporary tokens: a
+`;`-separated list of IPs/CIDRs where a `-` prefix marks an exclude rule,
+e.g. `10.111.123.0/24;192.168.1.100` (include-only), `-192.168.1.1/24;192.168.1.100`
+(mixed) or `-192.168.1.1/24;-127.0.0.1` (exclude-only). The source IP is
+the first `X-Forwarded-For` entry when it parses as an IP, otherwise the
+socket address. The most specific matching rule wins (exclude beats
+include on a tie): include match → a live temporary token from
+`POST /admin/tmptoken` is required; exclude match → the normal `-token`
+behaviour. When no rule matches, exclude-only lists also require a
+temporary token, include-only lists fall back to `-token`. Temporary
+tokens live only in memory and expire after their TTL (default 1 hour);
+the implementation lives in `server/auth_token.go`.
 
 ## Tunnel endpoints (internal)
 

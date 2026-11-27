@@ -710,6 +710,9 @@
       case "config":
         Settings.refresh();
         break;
+      case "tmptoken":
+        Settings.refresh();
+        break;
     }
   });
   es.onopen = () => {

@@ -39,6 +39,7 @@ type configView struct {
 	GenTimeoutSec      int64 `json:"gen_timeout_sec"`
 	HasAPIToken        bool  `json:"has_api_token"`
 	HasParentAuth      bool  `json:"has_parent_auth"`
+	TmpTokenRules      string `json:"tmptoken_rules"`
 	EnableOllamaAPI    bool  `json:"enable_ollama_api"`
 	EnableOpenAIAPI    bool  `json:"enable_openai_api"`
 	EnableAnthropicAPI bool  `json:"enable_anthropic_api"`
@@ -52,6 +53,7 @@ func configToView(cfg config.Config) configView {
 		GenTimeoutSec:      int64(cfg.GenTimeout / time.Second),
 		HasAPIToken:        cfg.APIToken != "",
 		HasParentAuth:      cfg.ParentAuth != "",
+		TmpTokenRules:      cfg.TmpTokenRules,
 		EnableOllamaAPI:    cfg.EnableOllamaAPI,
 		EnableOpenAIAPI:    cfg.EnableOpenAIAPI,
 		EnableAnthropicAPI: cfg.EnableAnthropicAPI,
@@ -95,6 +97,9 @@ func (v configView) validate() error {
 	}
 	if v.GenTimeoutSec < 0 {
 		return errors.New("gen_timeout_sec must be 0 (no timeout) or a positive duration in seconds")
+	}
+	if _, err := parseTmpRules(v.TmpTokenRules); err != nil {
+		return err
 	}
 	return nil
 }
@@ -144,6 +149,7 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	next.EnableOllamaAPI = view.EnableOllamaAPI
 	next.EnableOpenAIAPI = view.EnableOpenAIAPI
 	next.EnableAnthropicAPI = view.EnableAnthropicAPI
+	next.TmpTokenRules = strings.TrimSpace(view.TmpTokenRules)
 	if body.APIToken != nil {
 		next.APIToken = *body.APIToken
 	}
@@ -155,10 +161,10 @@ func (s *Server) updateConfig(w http.ResponseWriter, r *http.Request) {
 	// queue immediately instead of waiting for the sweeper's next tick.
 	s.router.TriggerRetentionSweep()
 	// Log presence only — never the token values.
-	log.Printf("[admin] config updated via API: max_queue=%d done_retention=%ds failed_retention=%ds gen_timeout=%ds ollama_api=%t openai_api=%t anthropic_api=%t api_token_set=%t parent_auth_set=%t",
+	log.Printf("[admin] config updated via API: max_queue=%d done_retention=%ds failed_retention=%ds gen_timeout=%ds ollama_api=%t openai_api=%t anthropic_api=%t api_token_set=%t parent_auth_set=%t tmptoken_rules=%q",
 		view.MaxQueue, view.DoneRetentionSec, view.FailedRetentionSec, view.GenTimeoutSec,
 		view.EnableOllamaAPI, view.EnableOpenAIAPI, view.EnableAnthropicAPI,
-		next.APIToken != "", next.ParentAuth != "")
+		next.APIToken != "", next.ParentAuth != "", next.TmpTokenRules)
 
 	s.events.emit(topicConfig)
 	respondJSON(w, http.StatusOK, configToView(s.cfg.Get()))

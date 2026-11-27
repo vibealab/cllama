@@ -26,6 +26,16 @@ type Server struct {
 	// and can be replaced via UseUI (see the -debug-ui flag).
 	uiFS fs.FS
 
+	// tmpTokens holds the in-memory temporary tokens required from source
+	// IPs matching the -tmptoken rules (see auth_token.go).
+	tmpTokens *tmpTokenStore
+
+	// tmpRuleCache memoises the parsed TmpTokenRules config string so each
+	// authed request does not re-parse it.
+	tmpRuleMu  sync.Mutex
+	tmpRuleRaw string
+	tmpRuleSet []tmpRule
+
 	// Parent-side: pending tunneled requests from child cllama servers.
 	calls *callRegistry
 
@@ -46,16 +56,19 @@ type Server struct {
 // servers, in the form http://[token@]host:port/<parent-model>.
 // parentAuth, when non-empty, is the token child cllama servers must present;
 // apiToken, when non-empty, is the bearer token required on LLM API requests.
-// Both seed the in-memory config and stay adjustable via PUT /admin/config.
+// All three seed the in-memory config and stay adjustable via
+// PUT /admin/config. tmptokenRules (see -tmptoken) is the raw IP-rule list
+// gating which source IPs must use temporary tokens instead (auth_token.go).
 // genTimeout bounds each upstream backend request (0 = no timeout); it
 // seeds the in-memory config and stays adjustable via PUT /admin/config.
-func New(maxQueue int, models []string, parentURLs []string, parentAuth, apiToken string, genTimeout time.Duration) (*Server, error) {
+func New(maxQueue int, models []string, parentURLs []string, parentAuth, apiToken, tmptokenRules string, genTimeout time.Duration) (*Server, error) {
 	events := newEventHub()
 	appCfg := config.Default()
 	appCfg.MaxQueue = maxQueue
 	appCfg.GenTimeout = genTimeout
 	appCfg.ParentAuth = parentAuth
 	appCfg.APIToken = apiToken
+	appCfg.TmpTokenRules = tmptokenRules
 	store := config.NewStore(appCfg)
 	s := &Server{
 		cfg:       store,
@@ -63,6 +76,7 @@ func New(maxQueue int, models []string, parentURLs []string, parentAuth, apiToke
 		events:    events,
 		uiFS:      ui.FS(),
 		calls:     newCallRegistry(),
+		tmpTokens: newTmpTokenStore(),
 		startedAt: time.Now(),
 	}
 	s.parents = NewParentManager(s)
@@ -136,4 +150,5 @@ func (w *statusRecorder) Flush() {
 func (s *Server) ShutDown() {
 	s.parents.Stop()
 	s.router.Stop()
+	s.tmpTokens.Stop()
 }

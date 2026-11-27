@@ -20,6 +20,7 @@ const (
 	topicBackends = "backends"
 	topicParents  = "parents"
 	topicConfig   = "config"
+	topicTmpToken = "tmptoken"
 )
 
 // uiPingInterval keeps intermediaries from closing idle SSE connections.

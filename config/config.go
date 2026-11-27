@@ -53,6 +53,11 @@ type Config struct {
 	// unauthenticated.
 	ParentAuth string
 
+	// TmpTokenRules is the raw -tmptoken IP-rule list (";"-separated IPs
+	// or CIDRs, "-" prefix = exclude rule); empty disables temporary-token
+	// auth. See server/auth_token.go for the matching semantics.
+	TmpTokenRules string
+
 	// EnableOllamaAPI, EnableOpenAIAPI and EnableAnthropicAPI toggle the
 	// API surfaces cllama itself exposes: the Ollama-format endpoints
 	// (/api/chat, /api/generate, /api/embed*, /api/tags, the ollama CLI

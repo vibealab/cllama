@@ -59,7 +59,9 @@ reverse tunnel. No inbound connections to the GPU machines are needed.
   register / unregister / enable / disable, and the in-memory system
   settings, updated over SSE.
 - **Auth**: optional bearer token for API traffic (`-token`) and separate
-  token for child tunnel connections (`-parentauth`).
+  token for child tunnel connections (`-parentauth`). With `-tmptoken`
+  IP rules, clients from matching source IPs must instead present a
+  short-lived **temporary token** created via the admin API / web UI.
 
 ## Install / build
 
@@ -277,6 +279,7 @@ executed on the child's local Ollama. Details:
 | `-parent` | — | parent cllama URL `http://[token@]host:port/<model>` (repeatable; `?to=<local-model>` to remap) |
 | `-parentauth` | — | token child cllama servers must present to tunnel into this server (seeds the runtime config) |
 | `-token` | — | bearer token required on all LLM API and model-list requests (seeds the runtime config) |
+| `-tmptoken` | — | source-IP rules whose clients must use a temporary token instead of `-token`: `";"`-separated IPs/CIDRs, `-` prefix = exclude rule; e.g. `"10.111.123.0/24;192.168.1.100"` (seeds the runtime config) |
 | `-gen-timeout` | `0` | seconds before aborting an upstream generation request (0 = none; seeds the runtime config) |
 | `-debug-ui` | — | serve the web UI from this directory instead of the embedded assets (development) |
 
@@ -302,8 +305,9 @@ Every cllama server embeds a small dashboard, served at `http://<listen>/ui/`:
   enable / disable controls, plus the child side's parent connections.
 - **Settings** tab — the server's in-memory system configuration (max queue
   size, done / failed request retention, generation timeout, API and
-  parent-auth tokens with masked / 👁 reveal display), from
-  `GET /admin/config`.
+  parent-auth tokens with masked / 👁 reveal display, tmp-token IP rules),
+  from `GET /admin/config`, plus a temporary-tokens manager
+  (list / create with a TTL / revoke) over `GET/POST/DELETE /admin/tmptoken`.
 
 The page subscribes to `GET /admin/events` (Server-Sent Events); the server
 pushes a `queue`, `backends`, `parents` or `config` topic whenever state
@@ -325,6 +329,9 @@ go run . -debug-ui ./ui
   networks (bind to localhost or firewall them).
 - Set `-token` on any internet-facing server, and `-parentauth` whenever
   children tunnel into it.
+- Temporary tokens (`-tmptoken`, `/admin/tmptoken`) are listed and created
+  in plain text over the unauthenticated admin API — same trust boundary
+  as the rest of `/admin`.
 
 ## License
 

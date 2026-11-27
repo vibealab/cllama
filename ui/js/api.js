@@ -56,6 +56,11 @@ window.API = (() => {
     updateConfig:   (cfg) => sendJSON("PUT", "/admin/config", cfg),
     configSecret:   (name) => getJSON("/admin/config/secret/" + enc(name)),
 
+    // Temporary tokens (-tmptoken IP rules)
+    tmpTokens:      () => getJSON("/admin/tmptoken"),
+    createTmpToken: (ttlSec) => sendJSON("POST", "/admin/tmptoken", ttlSec ? { ttl_sec: ttlSec } : {}),
+    deleteTmpToken: (id) => sendJSON("DELETE", "/admin/tmptoken/" + enc(id)),
+
     // Live updates: onTopic receives "hello" | "queue" | "backends" |
     // "parents". Returns the EventSource so callers can hook open/error.
     events: (onTopic) => {
