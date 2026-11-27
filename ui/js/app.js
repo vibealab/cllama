@@ -404,12 +404,12 @@
       if (be.has_token) tdState.appendChild(badge("token", "muted"));
 
       const tdAct = el("td", "actions-cell");
+      tdAct.appendChild(iconButton("✏️", "Edit rate limit", () => editBackendRateLimit(be.id, be.rate_limit ?? 1)));
       tdAct.appendChild(iconButton(
         be.disabled ? "▶️" : "⏸️",
         be.disabled ? "Enable" : "Disable",
         () => setBackendEnabled(be.id, !!be.disabled),
       ));
-      tdAct.appendChild(iconButton("✏️", "Edit rate limit", () => editBackendRateLimit(be.id, be.rate_limit ?? 1)));
       tdAct.appendChild(iconButton("⏹️", "Unregister", () => unregisterBackend(be.id, be.endpoint)));
 
       tr.append(tdId, tdType, tdEp, tdBind, tdCaps, tdRate, tdState, tdAct);
@@ -418,24 +418,50 @@
     $("#backend-empty").classList.toggle("hidden", backends.length > 0);
   }
 
-  async function editBackendRateLimit(id, current) {
-    const raw = window.prompt(
-      `Concurrency limit for ${id} (requests that may occupy it at once; -1 = unlimited):`,
-      String(current),
-    );
-    if (raw === null) return;
-    const limit = Number.parseInt(String(raw).trim(), 10);
-    if (!Number.isFinite(limit) || limit < -1) {
-      UI.toast("rate limit must be -1 (unlimited), 0 (default 1) or a positive number", "bad");
-      return;
-    }
-    try {
-      await API.setBackendRateLimit(id, limit);
-      UI.toast(`backend ${id} rate limit set to ${limit < 0 ? "unlimited" : (limit === 0 ? 1 : limit)}`);
-    } catch (err) {
-      UI.toast("rate limit update failed: " + err.message, "bad");
-    }
-    refreshBackendsAndModels();
+  // Edit-rate-limit dialog. Deliberately built on UI.modal (like the
+  // register dialog) instead of window.prompt, which embedded webviews
+  // suppress.
+  function editBackendRateLimit(id, current) {
+    const limitIn = el("input");
+    limitIn.type = "number";
+    limitIn.min = "-1";
+    limitIn.value = String(current);
+
+    const error = el("div", "form-error hidden");
+
+    const form = el("form", "form-col");
+    form.append(field("Rate limit", limitIn, "-1 = unlimited, 0 = default 1"), error);
+
+    form.addEventListener("submit", async (ev) => {
+      ev.preventDefault();
+      const limit = Number.parseInt(String(limitIn.value).trim(), 10);
+      if (!Number.isInteger(limit) || limit < -1) {
+        error.textContent = "rate limit must be -1 (unlimited), 0 (default 1) or a positive number";
+        error.classList.remove("hidden");
+        return;
+      }
+      error.classList.add("hidden");
+      try {
+        await API.setBackendRateLimit(id, limit);
+        dlg.close();
+        UI.toast(`backend ${id} rate limit set to ${limit < 0 ? "unlimited" : (limit === 0 ? 1 : limit)}`);
+      } catch (err) {
+        error.textContent = "rate limit update failed: " + err.message;
+        error.classList.remove("hidden");
+      }
+      refreshBackendsAndModels();
+    });
+
+    const dlg = UI.modal({
+      title: `Rate limit · ${id}`,
+      content: form,
+      actions: [
+        { label: "Cancel", onClick: (close) => close() },
+        { label: "Save", className: "primary", onClick: () => form.requestSubmit() },
+      ],
+    });
+    limitIn.focus();
+    limitIn.select();
   }
 
   async function setBackendEnabled(id, enabled) {
