@@ -24,6 +24,9 @@ import (
 // POST   /admin/backends/<id>/ratelimit - set the backend's concurrency limit {"rate_limit": N}
 // GET    /admin/models            - list all mock models with their bindings
 //                                (always the full list, no availability filter)
+// POST   /admin/models/backend    - switch the backend serving a model's new
+//                                requests {"model": "…", "backend_id": "…"};
+//                                empty backend_id restores automatic choice
 // POST   /admin/models/sync       - refresh the availability cache locally and
 //                                recursively through child cllamas, then report
 //                                the fresh cache to the parent cllamas
@@ -409,7 +412,11 @@ func (s *Server) bindModel(w http.ResponseWriter, r *http.Request, id string) {
 
 // handleAdminModels lists every mock model and the backends bound to it:
 // always the full admin view (unlike the public model lists, it never
-// filters by availability, so no ?all=1 is needed).
+// filters by availability, so no ?all=1 is needed). Each model also reports
+// the backend serving its new requests: "backend" is the effective choice
+// (explicit switch, else the first connected child tunnel, else "" meaning
+// round-robin over all bound backends); "preferred" is the explicit switch
+// alone ("" when selection is automatic).
 func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
@@ -432,11 +439,49 @@ func (s *Server) handleAdminModels(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		models = append(models, map[string]interface{}{
-			"name":     name,
-			"backends": bound,
+			"name":      name,
+			"backends":  bound,
+			"backend":   s.router.EffectiveBackend(name),
+			"preferred": s.router.PreferredBackend(name),
 		})
 	}
 	respondJSON(w, http.StatusOK, map[string]interface{}{"models": models})
+}
+
+// handleAdminModelBackend serves POST /admin/models/backend: switch which
+// backend serves a mock model. Body {"model": ..., "backend_id": ...};
+// an empty backend_id releases the model back to automatic selection (a
+// connected child cllama if any serves it, otherwise round-robin). Only
+// requests acquired from now on follow the new choice; in-flight requests
+// keep their assigned backend until they complete.
+func (s *Server) handleAdminModelBackend(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		respondJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "method not allowed"})
+		return
+	}
+	var body struct {
+		Model     string `json:"model"`
+		BackendID string `json:"backend_id"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Model == "" {
+		respondJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid JSON: model is required"})
+		return
+	}
+	if !s.router.KnownModel(body.Model) {
+		respondJSON(w, http.StatusNotFound, map[string]string{"error": "unknown model"})
+		return
+	}
+	if !s.router.SetPreferredBackend(body.Model, body.BackendID) {
+		respondJSON(w, http.StatusNotFound, map[string]string{"error": "backend not found or not bound to this model"})
+		return
+	}
+	s.events.emit(topicBackends)
+	respondJSON(w, http.StatusOK, map[string]interface{}{
+		"status":     "ok",
+		"model":      body.Model,
+		"backend_id": body.BackendID,
+		"serving":    s.router.EffectiveBackend(body.Model),
+	})
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────────────

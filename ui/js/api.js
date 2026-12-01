@@ -35,6 +35,9 @@ window.API = (() => {
 
     // Backends
     registerBackend:   (backend) => sendJSON("POST", "/admin/backends", backend),
+    // Per-model serving choice: pin a model's new requests to one backend
+    // (empty backendId = automatic: child tunnels first, then round-robin).
+    setModelBackend:   (model, backendId) => sendJSON("POST", "/admin/models/backend", { model, backend_id: backendId }),
     setBackendEnabled: (id, enabled) => sendJSON("POST", `/admin/backends/${enc(id)}/enabled`, { enabled }),
     setBackendRateLimit: (id, rateLimit) => sendJSON("POST", `/admin/backends/${enc(id)}/ratelimit`, { rate_limit: rateLimit }),
     unregisterBackend: (id) => sendJSON("DELETE", `/admin/backends/${enc(id)}`),

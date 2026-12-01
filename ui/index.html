@@ -65,7 +65,7 @@
   <section id="tab-models" class="panel hidden">
     <div class="card">
       <h2>Model map</h2>
-      <p class="hint">Each mock model exposed by this proxy and the upstream servers or child cllama tunnels currently serving it.</p>
+      <p class="hint">Each mock model exposed by this proxy and the upstream servers or child cllama tunnels currently serving it. By default a child tunnel serves a model when one is connected; 🎯 switches a model's new requests to another backend, ↩️ goes back to automatic choice. Requests already in flight finish on their assigned backend.</p>
       <div id="model-map"></div>
     </div>
 

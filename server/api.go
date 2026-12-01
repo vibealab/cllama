@@ -54,6 +54,7 @@ func (s *Server) HandleFunc(mux *http.ServeMux) {
 	mux.HandleFunc("/admin/backends", s.handleAdminBackends)
 	mux.HandleFunc("/admin/backends/", s.handleAdminBackendDetail)
 	mux.HandleFunc("/admin/models", s.handleAdminModels)
+	mux.HandleFunc("/admin/models/backend", s.handleAdminModelBackend)
 	mux.HandleFunc("/admin/models/sync", s.handleAdminModelsSync)
 	mux.HandleFunc("/admin/models/report", s.handleAdminModelsReport)
 	mux.HandleFunc("/admin/config", s.handleAdminConfig)

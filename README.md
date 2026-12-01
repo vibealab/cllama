@@ -122,9 +122,21 @@ Inspect / manage backends:
 ```sh
 curl http://localhost:11434/admin/backends          # list backends
 curl http://localhost:11434/admin/models            # all models and their bindings
+# which backend serves a model's new requests (empty backend_id = automatic:
+# child tunnel first, then round-robin; in-flight requests keep their backend)
+curl -X POST http://localhost:11434/admin/models/backend -d '{"model":"llama3","backend_id":"be_…"}'
 curl -X DELETE http://localhost:11434/admin/backends/<id>   # unregister
 curl -X POST http://localhost:11434/admin/models/sync       # refresh the availability cache
 ```
+
+When several backends serve the same mock model, a connected **child cllama
+tunnel serves it by default** (round-robin over the children, if there are
+several); with no child connected, requests round-robin over all bound
+backends. Override the choice per model with `POST /admin/models/backend`
+(or the 🎯 / ↩️ buttons in the web UI): a request always runs to completion
+on the backend it was assigned to, and the switch applies to the requests
+that arrive afterwards. A preference for a disabled backend stays pending —
+requests use the available backends until it is enabled again.
 
 The client-facing model lists (`GET /api/tags`, `GET /api/openai/v1/models`)
 show only models that currently have a registered backend (locally or via a
@@ -303,6 +315,15 @@ Every cllama server embeds a small dashboard, served at `http://<listen>/ui/`:
 - **Models & backends** tab — which mock model maps to which upstream server
   or connected child cllama tunnel, with register / unregister and
   enable / disable controls, plus the child side's parent connections.
+  Each model picks its serving backend automatically: a connected child
+  cllama tunnel when one serves the model, otherwise round-robin over all
+  bound backends. With several backends serving one model, 🎯 on a row
+  switches the model's *new* requests to that backend (`POST
+  /admin/models/backend`), ↩️ restores the automatic choice; the current
+  choice is marked **serving**. A request always stays on the backend it
+  was assigned to until it completes, and a switch to a disabled backend
+  only takes effect once it is re-enabled (requests use the available
+  backends meanwhile).
   The ⛓️ button on each backend copies a re-register `curl` command to the
   clipboard (one `curl -X POST /admin/backends` per model binding, with
   endpoint, model / upstream_model, capabilities and rate limit filled in;

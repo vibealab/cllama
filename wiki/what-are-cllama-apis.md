@@ -70,7 +70,8 @@ Claude Code works against non-Anthropic upstreams too.
 | `DELETE /admin/backends/<id>` | unregister a backend |
 | `POST /admin/backends/<id>/bindings` | bind another model to a backend |
 | `POST /admin/backends/<id>/enabled` | enable/disable a backend (incl. child tunnels), body `{"enabled": true\|false}` |
-| `GET /admin/models` | mock models with their backend bindings |
+| `GET /admin/models` | mock models with their backend bindings, plus the backend serving each model's new requests (`backend`; explicit switch first, else child tunnel, else round-robin) and the explicit switch alone (`preferred`) |
+| `POST /admin/models/backend` | switch which backend serves a model's new requests, body `{"model": "…", "backend_id": "…"}`; empty `backend_id` restores the automatic choice — in-flight requests keep their assigned backend |
 | `GET/PUT /admin/config` | show / update the in-memory system settings (queue depth, done/fail retention, generation timeout, API token, parent auth) |
 | `GET /admin/config/secret/<name>` | reveal one token (`api_token` / `parent_auth`) in plain text — used by the web UI eye toggle |
 | `GET/POST /admin/tmptoken` | list / create temporary tokens; POST body optional `{"ttl_sec": N}` (default 3600) |

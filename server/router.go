@@ -132,6 +132,15 @@ type Router struct {
 	backends []*BackendEntry
 	rr       atomic.Int64 // round-robin counter
 
+	// preferred maps a mock model name to the backend explicitly chosen to
+	// serve it (web UI switch button / POST /admin/models/backend). A
+	// missing or empty entry means automatic selection: child-tunnel
+	// backends are preferred when any of them serves the model, otherwise
+	// all eligible backends round-robin. Guarded by mu. Switching the
+	// preference only affects later acquires: requests already assigned to
+	// a backend stay on it until they complete.
+	preferred map[string]string
+
 	models []string // mock model names exposed by this proxy
 
 	// cfg is the server's in-memory system configuration (queue depth,
@@ -284,12 +293,13 @@ func NewRouter(cfg *config.Store, models []string, events *eventHub) *Router {
 		cfg = config.NewStore(config.Default())
 	}
 	r := &Router{
-		models:  models,
-		cfg:     cfg,
-		events:  events,
-		queued:  make(map[string]*queuedRequest),
-		stopCh:  make(chan struct{}),
-		sweepCh: make(chan struct{}, 1),
+		models:    models,
+		cfg:       cfg,
+		events:    events,
+		preferred: make(map[string]string),
+		queued:    make(map[string]*queuedRequest),
+		stopCh:    make(chan struct{}),
+		sweepCh:   make(chan struct{}, 1),
 	}
 	r.avail = NewCache(models, r.backendSnapshot, r.queryChildModels, r.syncChildModels)
 	r.startRetentionSweeper()
@@ -532,6 +542,13 @@ func (r *Router) RemoveBackend(id string) bool {
 	for i, be := range r.backends {
 		if be.ID == id {
 			r.backends = append(r.backends[:i], r.backends[i+1:]...)
+			// Drop any per-model preference pointing at the removed backend
+			// so its models fall back to automatic selection.
+			for model, pref := range r.preferred {
+				if pref == id {
+					delete(r.preferred, model)
+				}
+			}
 			log.Printf("[backend] unregistered %s type=%s endpoint=%s (%d backends remain)",
 				be.ID, be.Type, be.Endpoint, len(r.backends))
 			r.mu.Unlock()
@@ -619,15 +636,97 @@ func (r *Router) SetBackendRateLimit(id string, limit int) bool {
 	return false
 }
 
+// SetPreferredBackend pins serving of a mock model to one backend (or,
+// with an empty backendID, releases it back to automatic selection: child
+// tunnels first, then round-robin). It reports false when the backend is
+// unknown or not bound to the model. A preference on a disabled backend is
+// kept but inactive: while it takes no traffic, requests go to the other
+// available backends and return to it once re-enabled. Only later acquires
+// are affected: requests already in flight keep their assigned backend
+// until they complete, so switching mid-flight simply reroutes what comes
+// after.
+func (r *Router) SetPreferredBackend(mockModel, backendID string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if backendID == "" {
+		delete(r.preferred, mockModel)
+		log.Printf("[route] model %q: backend preference cleared (automatic)", mockModel)
+		return true
+	}
+	for _, be := range r.backends {
+		if be.ID != backendID {
+			continue
+		}
+		if _, bound := be.Bindings[mockModel]; !bound {
+			return false
+		}
+		r.preferred[mockModel] = backendID
+		log.Printf("[route] model %q: serving backend switched to %s", mockModel, backendID)
+		return true
+	}
+	return false
+}
+
+// PreferredBackend returns the backend explicitly chosen to serve a mock
+// model ("" when selection is automatic).
+func (r *Router) PreferredBackend(mockModel string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.preferred[mockModel]
+}
+
+// EffectiveBackend returns the id of the backend deterministically serving
+// new requests for a mock model: the explicit preference while eligible
+// (registered, enabled, bound), or — in automatic mode — when exactly one
+// backend is in the selection set (the eligible child tunnels if any, else
+// all eligible backends). "" means the choice is not deterministic (a
+// round-robin set) or nothing serves the model.
+func (r *Router) EffectiveBackend(mockModel string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	var eligible, tunnels []string
+	for _, be := range r.backends {
+		if be.Disabled {
+			continue
+		}
+		if _, bound := be.Bindings[mockModel]; !bound {
+			continue
+		}
+		eligible = append(eligible, be.ID)
+		if be.Type == client.BackendTunnel {
+			tunnels = append(tunnels, be.ID)
+		}
+	}
+	if id := r.preferred[mockModel]; id != "" {
+		for _, eid := range eligible {
+			if eid == id {
+				return id
+			}
+		}
+		// Preference not eligible (disabled / unregistered / unbound):
+		// the automatic selection below serves requests meanwhile.
+	}
+	candidates := tunnels
+	if len(candidates) == 0 {
+		candidates = eligible
+	}
+	if len(candidates) == 1 {
+		return candidates[0]
+	}
+	return ""
+}
+
 // reserveBackendForModel picks the next backend bound to the given mock
-// model using round-robin, skipping backends that already occupy their full
-// rate limit (see BackendEntry.RateLimit), and atomically reserves one
-// concurrency slot on the chosen backend so concurrent acquires cannot
-// overbook it. The caller must either hand the slot to a queued request
-// (takeIfOpen) or give it back with unreserve. It returns the backend and
-// the actual upstream model name the request should be rewritten to; ok is
-// false when no bound backend has a free slot (none registered, all
-// disabled, or all at their rate limit).
+// model and atomically reserves one concurrency slot on it so concurrent
+// acquires cannot overbook it (see BackendEntry.RateLimit). Selection is:
+// the per-model preferred backend when one is set and still eligible
+// (registered, enabled, bound — see SetPreferredBackend); otherwise the
+// child-tunnel backends when any connected child cllama serves the model;
+// otherwise every eligible backend round-robin. The caller must either
+// hand the slot to a queued request (takeIfOpen) or give it back with
+// unreserve. It returns the backend and the actual upstream model name the
+// request should be rewritten to; ok is false when no eligible backend has
+// a free slot (none registered, all disabled, or all at their rate limit).
 func (r *Router) reserveBackendForModel(mockModel string) (*BackendEntry, string, bool) {
 	r.mu.RLock()
 	defer r.mu.RUnlock()
@@ -647,6 +746,38 @@ func (r *Router) reserveBackendForModel(mockModel string) (*BackendEntry, string
 	}
 	if len(matches) == 0 {
 		return nil, "", false
+	}
+
+	// Explicit per-model switch: serve only from the chosen backend while
+	// it is eligible (a disabled one never reaches `matches`, so requests
+	// fall through to the available backends until it is re-enabled);
+	// when it is at its rate limit the request waits for a slot there
+	// instead of spilling over to its peers.
+	if id := r.preferred[mockModel]; id != "" {
+		for _, m := range matches {
+			if m.be.ID != id {
+				continue
+			}
+			if m.be.reserveSlot() {
+				m.be.LastUsed = time.Now().UnixNano()
+				return m.be, m.upstream, true
+			}
+			return nil, "", false
+		}
+		// Preferred backend unregistered, disabled or unbound: fall back to
+		// automatic selection below.
+	}
+
+	// Automatic mode: prefer child cllama tunnels when any connected child
+	// serves this model; round-robin only among them.
+	tunnels := make([]match, 0, len(matches))
+	for _, m := range matches {
+		if m.be.Type == client.BackendTunnel {
+			tunnels = append(tunnels, m)
+		}
+	}
+	if len(tunnels) > 0 {
+		matches = tunnels
 	}
 
 	// Rotate the start index as before, but walk all matches so a busy

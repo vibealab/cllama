@@ -318,6 +318,10 @@
       title.appendChild((m.backends || []).length
         ? badge("servable", "ok")
         : badge("no backend — requests queue", "warn"));
+      // m.preferred: an explicit 🎯 switch is in effect (m.backend shows
+      // which backend actually serves new requests, e.g. a fallback while
+      // the switched-to backend is disabled); automatic mode otherwise.
+      if (m.preferred) title.appendChild(badge(m.preferred === m.backend ? "switched" : "switched (inactive)", "warn"));
       group.appendChild(title);
 
       const table = el("table");
@@ -329,7 +333,10 @@
         tr.appendChild(td);
         tbody.appendChild(tr);
       }
+      // Backend-switch controls only make sense with several candidates.
+      const switchable = (m.backends || []).length > 1;
       for (const b of m.backends || []) {
+        const serving = m.backend === b.id;
         const tr = el("tr");
         const tdId = el("td", "mono");
         tdId.textContent = b.id;
@@ -342,7 +349,15 @@
         tdBind.appendChild(el("span", "", b.upstream_model));
         const tdState = el("td");
         tdState.appendChild(b.disabled ? badge("disabled", "bad") : badge("enabled", "ok"));
-        tr.append(tdId, tdType, tdEp, tdBind, tdState);
+        if (serving) tdState.appendChild(badge("serving", "ok"));
+        const tdAct = el("td", "actions-cell");
+        if (switchable && serving && m.preferred) {
+          // Manual choice in effect on this backend: offer automatic mode.
+          tdAct.appendChild(iconButton("↩️", "Automatic backend choice (prefer child tunnel)", () => setModelBackend(m.name, "")));
+        } else if (switchable && !serving) {
+          tdAct.appendChild(iconButton("🎯", "Switch backend — new requests for this model go here", () => setModelBackend(m.name, b.id)));
+        }
+        tr.append(tdId, tdType, tdEp, tdBind, tdState, tdAct);
         tbody.appendChild(tr);
       }
       table.appendChild(tbody);
@@ -528,6 +543,22 @@
     });
     limitIn.focus();
     limitIn.select();
+  }
+
+  // Pin/unpin which backend serves a model's new requests ("" = automatic:
+  // child tunnel first, then round-robin). In-flight requests keep their
+  // assigned backend until they complete.
+  async function setModelBackend(model, backendId) {
+    try {
+      await API.setModelBackend(model, backendId);
+      UI.toast(backendId
+        ? `model ${model}: new requests routed to ${backendId}`
+        : `model ${model}: automatic backend choice restored`);
+    } catch (err) {
+      UI.toast("backend switch failed: " + err.message, "bad");
+    }
+    // The server also emits a "backends" event; refetch for immediacy.
+    refreshBackendsAndModels();
   }
 
   async function setBackendEnabled(id, enabled) {
