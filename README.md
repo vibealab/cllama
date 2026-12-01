@@ -303,6 +303,11 @@ Every cllama server embeds a small dashboard, served at `http://<listen>/ui/`:
 - **Models & backends** tab — which mock model maps to which upstream server
   or connected child cllama tunnel, with register / unregister and
   enable / disable controls, plus the child side's parent connections.
+  The ⛓️ button on each backend copies a re-register `curl` command to the
+  clipboard (one `curl -X POST /admin/backends` per model binding, with
+  endpoint, model / upstream_model, capabilities and rate limit filled in;
+  since the server never exposes backend tokens, a tokenized backend gets
+  a `<TOKEN>` placeholder to fill in first).
 - **Settings** tab — the server's in-memory system configuration (max queue
   size, done / failed request retention, generation timeout, API and
   parent-auth tokens with masked / 👁 reveal display, tmp-token IP rules),

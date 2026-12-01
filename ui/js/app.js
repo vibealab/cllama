@@ -360,6 +360,67 @@
     return b;
   }
 
+  // Clipboard write with a fallback for plain-http pages, where the
+  // async clipboard API is unavailable (non-secure context).
+  async function copyText(text) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch (_) {
+      const ta = el("textarea");
+      ta.value = text;
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      let ok = false;
+      try { ok = document.execCommand("copy"); } catch (_) {}
+      ta.remove();
+      return ok;
+    }
+  }
+
+  // Wrap a string in shell single quotes (for curl -d '…').
+  function shellQuote(s) {
+    return "'" + String(s).replace(/'/g, `'\\''`) + "'";
+  }
+
+  // Build the curl command(s) that re-register a backend exactly as it is
+  // configured now. Registration takes one model binding per call, so a
+  // multi-binding backend becomes one curl per binding. The server never
+  // exposes the token, so a tokenized backend gets a <TOKEN> placeholder
+  // that must be replaced before running.
+  function backendRegisterCurls(be) {
+    const bindings = (be.bindings || []).length
+      ? be.bindings
+      // no bindings at all: emit one curl without a model, to be edited
+      // by hand (the admin API rejects a registration without model).
+      : [{}];
+    return bindings.map((b) => {
+      const body = { type: be.type, endpoint: be.endpoint };
+      if (be.has_token) body.token = "<TOKEN>";
+      if (b.model) body.model = b.model;
+      if (b.upstream_model) body.upstream_model = b.upstream_model;
+      if ((be.capabilities || []).length) body.capabilities = be.capabilities;
+      // rate_limit is the effective value; 1 is the registration default.
+      if (typeof be.rate_limit === "number" && be.rate_limit !== 1) {
+        body.rate_limit = be.rate_limit;
+      }
+      return `curl -X POST ${shellQuote(location.origin + "/admin/backends")} -d ${shellQuote(JSON.stringify(body))}`;
+    }).join("\n\n");
+  }
+
+  async function copyBackendCurl(be) {
+    const ok = await copyText(backendRegisterCurls(be));
+    if (!ok) {
+      UI.toast("clipboard copy failed — your browser blocked it", "bad");
+      return;
+    }
+    UI.toast(be.has_token
+      ? `re-register curl for ${be.id} copied — replace <TOKEN> before running`
+      : `re-register curl for ${be.id} copied`);
+  }
+
   function renderBackends(backends) {
     const tbody = $("#backend-rows");
     tbody.replaceChildren();
@@ -404,6 +465,11 @@
       if (be.has_token) tdState.appendChild(badge("token", "muted"));
 
       const tdAct = el("td", "actions-cell");
+      // Child-tunnel backends are registered by the child cllama itself,
+      // so there is no re-register curl for them.
+      if (be.type !== "tunnel") {
+        tdAct.appendChild(iconButton("⛓️", "Copy re-register curl to clipboard", () => copyBackendCurl(be)));
+      }
       tdAct.appendChild(iconButton("✏️", "Edit rate limit", () => editBackendRateLimit(be.id, be.rate_limit ?? 1)));
       tdAct.appendChild(iconButton(
         be.disabled ? "▶️" : "⏸️",
