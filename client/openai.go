@@ -67,6 +67,14 @@ func (c *OpenAIClient) Chat(ctx context.Context, req *ChatRequest) (*ChatRespons
 func (c *OpenAIClient) ChatStream(ctx context.Context, req *ChatRequest) (io.ReadCloser, error) {
 	c.normalizeThinking(req)
 	req.Stream = true
+	// llama.cpp's llama-server (and OpenAI itself) omit usage from SSE
+	// streams unless asked for it; without this, downstream consumers (the
+	// ollama API's final done line, editors tracking token counts) see zero
+	// token counts for streamed llama.cpp generations. Callers may pin an
+	// explicit value to override.
+	if req.StreamOptions == nil {
+		req.StreamOptions = &StreamOptions{IncludeUsage: true}
+	}
 	httpReq, err := c.buildRequest(ctx, "POST", "/v1/chat/completions", req)
 	if err != nil {
 		return nil, err

@@ -101,8 +101,19 @@ type ChatRequest struct {
 	// ("low"|"medium"|"high"), or {"level": "..."}. Forwarded verbatim to
 	// ollama upstreams; translated to ReasoningEffort for OpenAI ones.
 	Think interface{} `json:"think,omitempty"`
+	// StreamOptions asks OpenAI-compatible upstreams (llama.cpp's
+	// llama-server, vLLM, OpenAI itself) for extras in SSE streams; cllama
+	// sets IncludeUsage so token counts survive streaming; see openai.go.
+	StreamOptions *StreamOptions `json:"stream_options,omitempty"`
 	// ReasoningEffort is the OpenAI-style reasoning effort level.
 	ReasoningEffort string `json:"reasoning_effort,omitempty"`
+}
+
+// StreamOptions mirrors OpenAI's stream_options request field. OpenAI-
+// compatible servers (llama.cpp's llama-server, vLLM, …) only report token
+// usage inside an SSE stream when include_usage is set.
+type StreamOptions struct {
+	IncludeUsage bool `json:"include_usage"`
 }
 
 // ThinkingEffort resolves the ollama-style Think field to an effort level
